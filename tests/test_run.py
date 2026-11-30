@@ -28,7 +28,7 @@ def test_s01_bd_origen_a_s3_local(tmp_path):
     ok, bad = out
     exp = sql(f"SELECT canal, ciudad, sum(abs(monto)), count(transaccion_id) FROM read_csv('{TX}') WHERE estado='APROBADA' AND monto IS NOT NULL GROUP BY 1,2 ORDER BY 1,2")
     got = sql(f"SELECT canal, ciudad, total, n FROM read_parquet('{ok['dest']}') ORDER BY 1,2")
-    assert len(got) == len(exp) and all(abs(g[2] - e[2]) < 1e-6 and g[3] == e[3] for g, e in zip(got, exp))
+    assert len(got) == len(exp) and all(abs(g[2] - e[2]) < 1e-6 and g[3] == e[3] for g, e in zip(got, exp, strict=True))
     rej = sql(f"SELECT count(*) FROM read_csv('{TX}') WHERE NOT coalesce(estado='APROBADA' AND monto IS NOT NULL, false)")[0][0]
     assert bad["rows"] == rej and bad["dest"].endswith(".csv")
 

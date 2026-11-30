@@ -1,0 +1,25 @@
+version: 2
+
+# Dependencias de terceros: solo las del paquete y las del utillaje de calidad.
+# El proyecto no tiene dependencias de ejecución, así que la mayoría de avisos
+# serán del utillaje (ruff, mypy, build, twine) y de las acciones del flujo.
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      utillaje:
+        patterns: ["ruff", "mypy", "build", "twine", "pytest*", "playwright*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      acciones:
+        patterns: ["actions/*", "pypa/*"]

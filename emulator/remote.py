@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import uuid
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from .bridge import PREFIX, SANDBOX_SPACE_ID, Bridge, BridgeError, SafetyError, _is_emu, valid_id
 
@@ -53,8 +53,9 @@ def _is_subflow(node: dict) -> bool:
     return (node.get("component") or {}).get("type") == "subflow"
 
 
-def _check(x: str) -> str:
-    if not valid_id(x):
+def _check(x: object) -> str:
+    """Id del tenant ya validado; si la respuesta no lo trae, error claro en vez de un id vacio."""
+    if not isinstance(x, str) or not valid_id(x):
         raise SafetyError(f"id inválido: {x!r}")
     return x
 
@@ -63,11 +64,18 @@ class Remote:
     def __init__(self, bridge: Bridge):
         self._b = bridge
 
-    def _get(self, path: str, key: str | None = None):
+    def _get(self, path: str, key: str | None = None) -> Any:
         v = self._b.get(path)
         if not isinstance(v, dict) or (key is not None and key not in v):
             raise BridgeError(f"respuesta sin datos válidos de {path}")
         return v[key] if key is not None else v
+
+    def _get_str(self, path: str, key: str) -> str:
+        """Un campo de texto obligatorio de la respuesta: si el servidor manda otra cosa, se dice."""
+        valor = self._get(path, key)
+        if not isinstance(valor, str):
+            raise BridgeError(f"respuesta inesperada de {path}: `{key}` no es texto")
+        return valor
 
     def list_dataflows(self, space_id: str | None = None) -> list[FlowRef]:
         resp = self._b.get("v1/items", {"resourceType": "app", "limit": LIST_LIMIT})
@@ -102,7 +110,7 @@ class Remote:
         raise BridgeError(f"no existe un flujo `{name}`")
 
     def dataflow_id(self, app_id: str) -> str:
-        return self._get(f"v1/dataflow-apps/{_check(app_id)}", "dataflowId")
+        return self._get_str(f"v1/dataflow-apps/{_check(app_id)}", "dataflowId")
 
     # --- fuentes (medido 2026-11-28 con la interfaz y reproducido por API) ---------------------
     def dataset(self, name: str) -> dict:
@@ -112,7 +120,7 @@ class Remote:
             resp = self._b.get("v1/items", {"resourceType": "dataset", "limit": 20, "name": candidato})
             items = (resp.get("data") or []) if isinstance(resp, dict) else (resp or [])
             for it in items:
-                if it.get("name", "").lower() in (candidato.lower(), f"{pedido.lower()}.csv"):
+                if isinstance(it, dict) and it.get("name", "").lower() in (candidato.lower(), f"{pedido.lower()}.csv"):
                     return it
         raise BridgeError(f"no hay un dataset `{name}` en el catalogo")
 
@@ -192,7 +200,7 @@ class Remote:
 
 
     def script_of(self, app_id: str) -> str:
-        return self._get(f"v1/apps/{_check(app_id)}/scripts/current", "script")
+        return self._get_str(f"v1/apps/{_check(app_id)}/scripts/current", "script")
 
     def clone(self, base_app_id: str, name: str) -> Clone:
         resp = self._b.post(f"v1/dataflow-apps/{_check(base_app_id)}/actions/copy",

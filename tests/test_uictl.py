@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from emulator import uictl
+from emulator import flowctl, uictl
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="hace falta node para comprobar la sintaxis del JavaScript")
@@ -65,3 +65,32 @@ def test_un_paso_sin_efecto_falla_con_el_detalle(monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:  # main traduce FlowError a SystemExit con el detalle
         uictl.main(["fill", "Campo", "ciudad"])
     assert "Campo" in str(e.value) and "sin efecto" in str(e.value)
+
+
+class _Proc:
+    def __init__(self, stdout="", stderr="", returncode=0):
+        self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
+
+
+def test_run_js_devuelve_json_o_texto_segun_lo_que_haya(monkeypatch):
+    monkeypatch.setattr(uictl.subprocess, "run", lambda args, **kw: _Proc(stdout='{"ok": true}'))
+    assert uictl.run_js("state") == {"ok": True}
+    monkeypatch.setattr(uictl.subprocess, "run", lambda args, **kw: _Proc(stdout="hola\n"))
+    assert uictl.run_js("state") == "hola"
+
+
+def test_run_js_traduce_los_fallos_de_la_sesion(monkeypatch):
+    """Un error de playwright-cli se ve como FlowError con el detalle, no como traza de Python."""
+    monkeypatch.setattr(uictl.subprocess, "run", lambda args, **kw: _Proc(stdout="### Error: no session"))
+    with pytest.raises(flowctl.FlowError, match="no session"):
+        uictl.run_js("state")
+    monkeypatch.setattr(uictl.subprocess, "run", lambda args, **kw: _Proc(stdout="algo", returncode=1))
+    with pytest.raises(flowctl.FlowError):
+        uictl.run_js("state")
+
+    def revienta(args, **kw):
+        raise OSError("sin playwright-cli")
+
+    monkeypatch.setattr(uictl.subprocess, "run", revienta)
+    with pytest.raises(flowctl.FlowError, match="no responde"):
+        uictl.run_js("state")

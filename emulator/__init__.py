@@ -10,9 +10,7 @@ try:
 except (OSError, ValueError):
     pass
 
-try:  # version del paquete instalado; en modo editable o sin instalar vale la declarada
-    from importlib.metadata import PackageNotFoundError, version as _version
+# La version vive en `_version.py` (un literal) y la lee tambien `pyproject.toml`: una sola fuente.
+from ._version import __version__
 
-    __version__ = _version("dfemu")
-except Exception:  # noqa: BLE001 - sin metadatos (repo sin instalar)
-    __version__ = "0.1.0"
+__all__ = ["__version__"]

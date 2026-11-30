@@ -9,7 +9,8 @@ import os
 import re
 import sys
 import time
-from typing import NamedTuple
+from collections.abc import Callable
+from typing import Any, NamedTuple, cast
 
 from .bridge import SANDBOX_SPACE_ID, Bridge
 from .remote import Remote
@@ -97,11 +98,14 @@ def parse_tables(text: str) -> dict[str, tuple[int, list[str]]]:
     return out
 
 
-def _num(cell) -> float | None:
+def _num(cell: object) -> float | None:
     if not isinstance(cell, dict):
         return None
+    crudo = cell.get("qNum")
+    if crudo is None:
+        return None
     try:
-        v = float(cell.get("qNum"))
+        v = float(crudo)
     except (TypeError, ValueError):
         return None
     return None if math.isnan(v) else v
@@ -109,7 +113,7 @@ def _num(cell) -> float | None:
 
 def _cells(out: str) -> list:
     try:
-        return json.loads(out)[0]["qMatrix"][0]
+        return cast(list, json.loads(out)[0]["qMatrix"][0])
     except (ValueError, KeyError, IndexError, TypeError) as e:
         raise OracleError("respuesta de eval no reconocida") from e
 
@@ -123,7 +127,7 @@ def _fingerprints(bridge: Bridge, app_id: str, rt: Retargeted, head: int = 0) ->
         rows, fields = tables[table]
         fields = [f for f in fields if not f.endswith("__rowno")]
         qs = [f if f.startswith(table + ".") else f"{table}.{f}" for f in fields]
-        cols = {}
+        cols: dict[str, dict[str, float | int | str | None]] = {}
         if qs:  # un solo app eval por tabla: tres medidas por campo, en orden
             exprs = []
             for q in qs:
@@ -142,7 +146,7 @@ def _fingerprints(bridge: Bridge, app_id: str, rt: Retargeted, head: int = 0) ->
             hcells = _cells(bridge.cli_read(["app", "eval", "--app", app_id, *heads, "--json"]))
             if len(hcells) != len(heads):
                 raise OracleError(f"el eval de primeras filas devolvió {len(hcells)} celdas; se esperaban {len(heads)}")
-            for q, cell in zip(qs, hcells):
+            for q, cell in zip(qs, hcells, strict=True):
                 cols[q[len(table) + 1:]]["head"] = (cell.get("qText") or "") if isinstance(cell, dict) else ""
         fp[stem] = {"rows": rows, "columns": cols}
     return fp
@@ -160,10 +164,10 @@ def _wait_reload(bridge: Bridge, rid: str, timeout: int, poll_seconds: float) ->
         time.sleep(poll_seconds)
 
 
-def _best_effort(what: str, fn, arg) -> None:
+def _best_effort(what: str, fn: Callable[..., Any], arg: Any) -> None:
     try:
         fn(arg)
-    except Exception as e:  # la limpieza nunca oculta el error original
+    except Exception as e:  # noqa: BLE001 - la limpieza nunca oculta el error original
         print(f"aviso: no se pudo {what}: {e}", file=sys.stderr)
 
 

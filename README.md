@@ -11,7 +11,7 @@ pip install -e .          # instala el comando `dfemu` (o: pip install -r requir
 dfemu setup
 ```
 
-Todo lo que aparece abajo como `python -m emulator.cli X` también se puede escribir `dfemu X`. El proyecto se instala en modo editable: las rutas (`data/`, `samples/`, `dfemu.local.json`) son las de este repositorio.
+Todo lo que aparece abajo como `python -m emulator.cli X` también se puede escribir `dfemu X` o `python -m emulator X` (útil en Windows cuando el comando no está en el PATH). El proyecto se instala en modo editable: las rutas (`data/`, `samples/`, `dfemu.local.json`) son las de este repositorio.
 
 `setup` deja todo listo y pide solo lo que falta:
 
@@ -24,6 +24,19 @@ Ejecutarlo de nuevo es seguro: lo que ya funciona se salta.
 Después, `python -m emulator.cli --help` lista los comandos; los que escriben en el tenant simulan salvo que se pase `--apply`. Las pruebas locales (`python -m pytest`) no necesitan tenant ni red.
 
 - Para crear un cliente OAuth (opcional, solo si se quiere probar `import`/`export` de `.dfw`): `docs/banco-de-pruebas/02-guia-oauth.md`.
+
+## Instalarlo fuera del repositorio
+
+El release adjunta el wheel, así que no hace falta clonar nada para usarlo:
+
+```
+python -m venv .venv && . .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install dfemu-1.0.0-py3-none-any.whl         # el .whl del release
+dfemu --version
+dfemu doctor                                     # entorno: Python, paquete, CLI, contexto, espacio, corpus
+```
+
+`doctor` sale con `1` si falta algo que rompe el uso y nombra cómo arreglarlo; `--online` añade una lectura mínima del tenant. El paquete publica `py.typed`, así que también se puede importar (`from emulator import runner`). Versión, actualización, variables de entorno, códigos de salida y qué hacer cuando el tenant falla: [docs/OPERACION.md](docs/OPERACION.md). Cómo reportar un problema de seguridad: [SECURITY.md](SECURITY.md).
 
 ## Orquestación
 
@@ -59,11 +72,17 @@ El servidor publica además recursos (documentación y hallazgos), prompts con r
 
 ## Desarrollo
 
+- Reglas, entorno y qué se espera de un cambio: [CONTRIBUTING.md](CONTRIBUTING.md).
+- `python scripts/quality.py` es la puerta de calidad y es lo que corre el CI: `ruff check .` (defectos),
+  `mypy` (tipos, estrictez gradual) y la suite. Con `--fast` se salta las pruebas y con `--fix` aplica los
+  arreglos seguros de `ruff`. El utillaje se instala con `pip install -e .[dev]`.
+- `python scripts/test_coverage.py --check --min 90` es lo que exige el CI (piso de 90 % de cobertura,
+  `mypy` con `warn_return_any` y todo `emulator/*` anotado).
 - `python scripts/test_coverage.py` corre las pruebas con `pytest-cov` y publica la cifra en el bloque
   `<!-- tests:inicio -->
 | cobertura de pruebas | valor |
 | --- | --- |
-| lineas de `emulator/` | 82.7 % |
-| lineas cubiertas | 3131 de 3786 |
-| modulos con menos cobertura | `flowctl.py` (53.5 %), `__init__.py` (69.2 %), `uictl.py` (76.7 %) |
+| lineas de `emulator/` | 92.1 % |
+| lineas cubiertas | 3759 de 4081 |
+| modulos con menos cobertura | `__main__.py` (0.0 %), `__init__.py` (80.0 %), `setup.py` (85.3 %) |
 <!-- tests:fin -->

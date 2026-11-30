@@ -58,6 +58,23 @@ def test_split_text_names_and_last_part_keeps_the_rest(tmp_path):
     assert got["2"][0] == "Solo" and got["2"][1] in ("", None)  # el CSV no distingue '' de NULL
 
 
+def test_field_concatenator_une_con_separador_solo_si_los_dos_valores_existen(tmp_path):
+    """Contrato del emulador para «Concatenar campos» (shortcut: pendiente de medir en el tenant).
+
+    El separador entra solo cuando los dos valores tienen contenido; si uno esta vacio, se
+    pegan prefijo + valor + sufijo sin separador.
+    """
+    cfg = {"type": "CONCAT", "concatConfiguration": {
+        "columnsToProcess": ["a"], "selectedColumn": "b", "shouldCreateNewColumn": True,
+        "newColumnName": "junto", "prefix": "[", "suffix": "]", "separator": " ",
+        "separatorCondition": "BOTH_VALUES_NOT_EMPTY", "mode": "WITH_FIELD"}}
+    cols, out = run_one(tmp_path, "a,b\nAna,Diaz\nLuis,\n", ["a", "b"], "field-concatenator", cfg)
+    assert "junto" in cols
+    got = {r[cols.index("a")]: r[cols.index("junto")] for r in out}
+    assert got["Ana"] == "[Ana Diaz]"
+    assert got["Luis"] == "[Luis]"
+
+
 @pytest.mark.parametrize("rename,expected", [("f_", ["f__day", "f__year"]), ("", ["d_day", "d_year"])])
 def test_extract_date_parts_prefix_is_new_column_rename_or_the_column(tmp_path, rename, expected):
     cfg = {"type": "EXTRACT_DATE_PARTS", "extractDateTokensConfiguration": {

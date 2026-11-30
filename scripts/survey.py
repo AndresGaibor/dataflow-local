@@ -1,8 +1,11 @@
-import json,glob,sys,collections
+import json
+import glob
+import sys
+import collections
 types=collections.defaultdict(lambda:[0,set(),None])
 top=collections.Counter(); links=collections.Counter(); ctx=set()
 for f in glob.glob(sys.argv[1]+'/*.dfw'):
-    d=json.load(open(f,encoding='utf-8'))
+    with open(f,encoding='utf-8') as fh: d=json.load(fh)
     top.update(d.keys()); df=d['dataflow']; ctx.add(json.dumps(df['context'].get('usage')))
     top.update('dataflow.'+k for k in df)
     g=df['graph']; links.update('graph.'+k for k in g)

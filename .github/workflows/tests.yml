@@ -22,11 +22,64 @@ jobs:
           cache: pip
       - name: Instalar dependencias
         run: pip install -r requirements.txt
+      - name: Instalar el utillaje de calidad (ruff, mypy)
+        run: pip install -r requirements-dev.txt
+      - name: Instalar el paquete (deja el comando dfemu)
+        run: pip install -e . --no-deps
+      - name: El punto de entrada funciona
+        run: dfemu --version
+      - name: Defectos y estilo (ruff)
+        run: ruff check .
+      - name: Tipos (mypy, en los dos Python soportados)
+        run: mypy
       - name: Pruebas locales (sin tenant)
         run: python -m pytest -q --cov=emulator --cov-report=json:out/coverage.json
-      - name: Cobertura publicada en el README
-        run: python scripts/test_coverage.py --check
+      - name: Cobertura publicada en el README, con piso
+        run: python scripts/test_coverage.py --check --min 90
       - name: Herramientas del asistente (MCP)
         run: python -m emulator.cli mcp --list
       - name: Emular los samples (sin tenant ni red)
         run: python -m emulator.cli coverage
+      - name: Diagnóstico del entorno
+        run: python -m emulator.cli doctor || true   # sin tenant ni CLI de Qlik falta lo esperado
+
+  wheel:
+    name: paquete instalable
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Herramientas de empaquetado
+        run: pip install -r requirements-dev.txt
+      - name: Construir sdist y wheel
+        run: python -m build
+      - name: Metadatos del paquete
+        run: python -m twine check dist/*
+      - name: Contenido del wheel (catalogo y py.typed)
+        run: |
+          python - <<'PY'
+          import glob, sys, zipfile
+          nombres = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+          for exigido in ("emulator/processors.json", "emulator/py.typed", "emulator/doctor.py"):
+              if exigido not in nombres:
+                  sys.exit(f"falta {exigido} en el wheel")
+          print("wheel completo")
+          PY
+      - name: Instalar en un entorno limpio y usarlo
+        run: |
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/pip install --disable-pip-version-check dist/*.whl
+          /tmp/smoke/bin/dfemu --version
+          /tmp/smoke/bin/dfemu mcp --list | grep -c "dfemu_"
+          /tmp/smoke/bin/dfemu coverage | head -3
+          /tmp/smoke/bin/dfemu doctor > doctor.txt || true
+          grep -q "python" doctor.txt && grep -q "escritura" doctor.txt
+          /tmp/smoke/bin/python -c "import emulator, emulator.doctor; print(emulator.__version__)"
+      - name: Guardar los artefactos
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/*

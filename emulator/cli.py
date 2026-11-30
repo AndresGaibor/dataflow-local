@@ -1,7 +1,7 @@
 import argparse
 import collections
+import contextlib
 import glob
-import io
 import json
 import os
 import re
@@ -10,10 +10,16 @@ import unicodedata
 import uuid
 
 from . import __version__
-from . import calibrate, compare, coverage, dfw, oracle, reload, scriptnode, tasks
+from .console import utf8_stdout as _utf8_stdout
+from . import calibrate, compare, coverage, dfw, jsonio, oracle, reload, scriptnode, tasks
 from . import script as qvs
-from .bridge import SANDBOX_SPACE_ID, Bridge, BridgeError, DryRun, SafetyError, valid_id
+from .bridge import SANDBOX_SPACE_ID, Bridge, BridgeError, DryRun, SafetyError
 from .remote import BASE_APP_ID, Remote, UnsupportedGraph
+
+
+def _load_json(path: str) -> dict:
+    """Lee un JSON del disco (workspace de una automatizacion, conexiones del .dfw)."""
+    return jsonio.read_object(path)
 
 
 def make_bridge(apply: bool) -> Bridge:
@@ -39,7 +45,7 @@ def _write_pull(data: dict, out: str) -> str:
     return path
 
 
-def _validate_remote(files, apply: bool, base_app: str | None = None) -> int:
+def _validate_remote(files: list[str], apply: bool, base_app: str | None = None) -> int:
     remote = Remote(make_bridge(apply))
     bad = 0
     for pat in files:
@@ -55,7 +61,7 @@ def _validate_remote(files, apply: bool, base_app: str | None = None) -> int:
     return bad
 
 
-def _pull(a) -> None:
+def _pull(a: argparse.Namespace) -> None:
     remote = Remote(make_bridge(False))  # pull es solo lectura
     try:
         if a.app_id:
@@ -76,14 +82,15 @@ def _pull(a) -> None:
 
 
 def _read_script(path: str) -> str:
+    """El script de un `.qvs`, o el campo `script` de un `.json` (un .dfw o un volcado)."""
     with open(path, encoding="utf-8") as f:
         text = f.read()
     if path.endswith(".json"):
-        return json.loads(text)["script"]
+        return jsonio.texto(jsonio.loads_object(text, path).get("script"), f"{path}: campo `script`")
     return text
 
 
-def _translate(a) -> int:
+def _translate(a: argparse.Namespace) -> int:
     sql, reasons = qvs.translate(_read_script(a.file), a.data)
     if sql is None:
         print("no traducible:")
@@ -99,7 +106,7 @@ def _translate(a) -> int:
     return 0
 
 
-def _compare_translation(a, sql: str) -> int:
+def _compare_translation(a: argparse.Namespace, sql: str) -> int:
     """Ejecuta el script original en el tenant y lo compara con el resultado de la traduccion."""
     text = _read_script(a.file)
     stem = qvs.store_stem(text)
@@ -124,15 +131,13 @@ def _compare_translation(a, sql: str) -> int:
     return 1 if diffs else 0
 
 
-def _coverage(a) -> int:
+def _coverage(a: argparse.Namespace) -> int:
     paths = a.files or coverage.default_paths()
     rows = coverage.report(paths, a.data, a.stub)
-    counts = collections.Counter()
+    counts: collections.Counter = collections.Counter()
     for path in paths:
-        try:
+        with contextlib.suppress(ValueError):  # el estado del archivo ya lo reporta coverage.report
             counts.update(coverage.processors_of(dfw.load(path)))
-        except ValueError:
-            pass  # el estado del archivo ya lo reporta coverage.report
     print("processors usados en el corpus:")
     for (t, v), n in sorted(counts.items()):
         print(f"  {t}{'.' + v if v else ''}: {n}")
@@ -144,7 +149,7 @@ def _coverage(a) -> int:
     return 1 if resumen.get(coverage.FALLA) else 0
 
 
-def _cleanup(a) -> None:
+def _cleanup(a: argparse.Namespace) -> None:
     remote = Remote(make_bridge(a.apply))
     try:
         flows, files = remote.list_emu()
@@ -173,7 +178,7 @@ def _cleanup(a) -> None:
     print(f"borrados: {len(flows) - gone} app(s), {len(files)} archivo(s)")
 
 
-def _compare(a) -> None:
+def _compare(a: argparse.Namespace) -> None:
     d = dfw.load(a.file)
     errs = dfw.validate(d)
     if errs:
@@ -210,10 +215,16 @@ def _compare(a) -> None:
     print("OK: sin diferencias")
 
 
-def _validate(files):
+def _validate(files: list[str]) -> int:
+    """Valida los .dfw de cada patron; un patron sin archivos es un fallo, no un OK vacio."""
     bad = 0
     for pat in files:
-        for f in sorted(glob.glob(pat)):
+        encontrados = sorted(glob.glob(pat)) or ([pat] if os.path.isfile(pat) else [])
+        if not encontrados:
+            print(f"FAIL {pat}: no existe")
+            bad += 1
+            continue
+        for f in encontrados:
             errs = dfw.validate(dfw.load(f))
             print(("OK   " if not errs else "FAIL ") + f)
             for m in errs:
@@ -222,7 +233,7 @@ def _validate(files):
     return bad
 
 
-def _script_node(a) -> int:
+def _script_node(a: argparse.Namespace) -> int:
     with open(a.script, encoding="utf-8") as fh:
         text = fh.read()
     try:
@@ -246,7 +257,7 @@ def _script_node(a) -> int:
     return 0 if status in ("VALID", "UNCHANGED") else 1
 
 
-def _reload(a) -> int:
+def _reload(a: argparse.Namespace) -> int:
     b = make_bridge(a.apply)
     app = a.app
     try:
@@ -254,7 +265,9 @@ def _reload(a) -> int:
             try:
                 app = Remote(make_bridge(False)).find(app).app_id
             except (BridgeError, SafetyError):
-                if not valid_id(app):
+                # `valid_id` solo garantiza que la cadena se puede poner en una ruta: un nombre
+                # como `no-es-un-id` lo pasaba y acababa en `v1/reloads` como si fuera una app.
+                if not re.fullmatch(r"[A-Za-z0-9]{24}", app):
                     print(f"error: ni id de app ni flujo `{app}`")
                     return 1
         r = reload.run(b, app, wait_for=not a.no_wait, timeout=a.timeout, interval=a.interval)
@@ -268,7 +281,7 @@ def _reload(a) -> int:
     return 0 if r.get("ok") is not False else 1
 
 
-def _task(a) -> int:
+def _task(a: argparse.Namespace) -> int:
     b = make_bridge(a.apply)
     try:
         if a.action == "ls":
@@ -302,21 +315,26 @@ def _task(a) -> int:
 
 
 def utf8_stdout() -> None:
-    """Fuerza UTF-8 en stdout/stderr.
+    """Fuerza UTF-8 en stdout/stderr (ver `emulator.console`); se llama al entrar en el CLI."""
+    _utf8_stdout()
 
-    En Windows la consola y las redirecciones usan cp1252 y los nombres de la
-    paleta ("Union", "Fechas" con acento) salian como `Uni�b`. Se llama al
-    entrar en el CLI; es inocuo donde ya es UTF-8.
+
+def main(argv: list[str] | None = None) -> int:
+    """Punto de entrada del comando: una entrada invalida sale como `error:` y codigo 2.
+
+    Sin esto, un `.dfw` que no es JSON o una ruta que no existe acababan en una traza de
+    Python delante del usuario. Los `SystemExit` de argparse y de los subcomandos pasan
+    tal cual: ahi el codigo de salida ya lo decide quien lo levanta.
     """
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
-        except (AttributeError, io.UnsupportedOperation, ValueError):
-            pass
-
-
-def main(argv=None):
     utf8_stdout()
+    try:
+        return _dispatch(argv)
+    except (OSError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+def _dispatch(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     if args[:1] == ["flow"]:  # control compacto para agentes; ver flowctl y uictl
         from . import flowctl
@@ -395,6 +413,8 @@ def main(argv=None):
     su.add_argument("--yes", action="store_true", help="descargar la CLI sin preguntar")
     su.add_argument("--space", help="id del espacio de pruebas (si no, se elige de una lista)")
     su.add_argument("--base-app", help="id del flujo base (si no, se elige de una lista)")
+    dr = sub.add_parser("doctor", help="comprueba el entorno (Python, CLI de Qlik, contexto, espacio, datos, escritura) sin tocar el tenant")
+    dr.add_argument("--online", action="store_true", help="ademas prueba una lectura minima contra el tenant")
     cl = sub.add_parser("cleanup", help="borra apps y archivos emu_* del espacio permitido")
     cl.add_argument("--apply", action="store_true", help="borrar de verdad (sin esto solo lista)")
     co = sub.add_parser("coverage", help="mide que processors usa el corpus y que se puede ejecutar")
@@ -470,8 +490,9 @@ def main(argv=None):
             sys.exit(f"error: {e}")
         print(calibrate.format_rows(rows))
         sys.exit(1 if calibrate.disagreements(rows) else 0)
-    if a.cmd == "compare":
-        return _compare(a)
+    if a.cmd == "compare":  # sale con 1 si hay diferencias; 0 si no
+        _compare(a)
+        return 0
     if a.cmd == "reload":
         return _reload(a)
     if a.cmd == "mcp":
@@ -484,15 +505,15 @@ def main(argv=None):
         b = make_bridge(getattr(a, "apply", False))
         try:
             if a.action == "ls":
-                rows = au_mod.ls(b)
+                autos = au_mod.ls(b)
                 if a.json:
-                    print(json.dumps(rows, ensure_ascii=False, indent=1))
+                    print(json.dumps(autos, ensure_ascii=False, indent=1))
                 else:
-                    print("\n".join(f"{r.get('name')}  {r.get('id')}" for r in rows) or "sin automatizaciones")
+                    print("\n".join(f"{r.get('name')}  {r.get('id')}" for r in autos) or "sin automatizaciones")
             elif a.action == "show":
                 print(json.dumps(au_mod.show(b, a.automation), ensure_ascii=False, indent=1))
             elif a.action == "new":
-                workspace = json.load(open(a.workspace, encoding="utf-8")) if a.workspace else None
+                workspace = _load_json(a.workspace) if a.workspace else None
                 print(json.dumps(au_mod.new(b, a.name, workspace, a.description), ensure_ascii=False))
             elif a.action == "rm":
                 au_mod.rm(b, a.automation)
@@ -538,8 +559,13 @@ def main(argv=None):
             return setup.run(a.yes, a.space, a.base_app)
         except (setup.SetupError, BridgeError, EOFError) as e:
             sys.exit(f"error: {e}")
+    if a.cmd == "doctor":
+        from . import doctor
+
+        return doctor.run(online=a.online)
     if a.cmd == "cleanup":
-        return _cleanup(a)
+        _cleanup(a)
+        return 0
     if a.cmd == "coverage":
         sys.exit(_coverage(a))
     if a.cmd == "translate":
@@ -547,18 +573,21 @@ def main(argv=None):
     if a.cmd == "pull":
         if not (a.app_id or a.all or a.all_spaces):
             ap.error("pull requiere APP_ID, --all o --all-spaces")
-        return _pull(a)
+        _pull(a)
+        return 0
     if _validate([a.file]):
         sys.exit("no se ejecuta: el .dfw no es valido")
     from . import runner
-    conns = json.load(open(a.connections, encoding="utf-8")) if a.connections else {}
+    conns = _load_json(a.connections) if a.connections else {}
     s3 = {"endpoint": os.environ["S3_ENDPOINT"], "key": os.environ["S3_KEY"], "secret": os.environ["S3_SECRET"]} if a.s3 else None
     try:
-        for t in runner.run(dfw.load(a.file), a.data, a.out, conns, s3):
-            print(f"  -> {t['dest']}  ({t['rows']} filas){'  [qvd emulado como parquet]' if t['emulated_qvd'] else ''}")
+        for destino in runner.run(dfw.load(a.file), a.data, a.out, conns, s3):
+            emulado = "  [qvd emulado como parquet]" if destino["emulated_qvd"] else ""
+            print(f"  -> {destino['dest']}  ({destino['rows']} filas){emulado}")
     except runner.Unsupported as e:
         sys.exit(f"no soportado por el emulador: {e}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

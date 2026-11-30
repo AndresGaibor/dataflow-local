@@ -1,0 +1,31 @@
+# Line endings: el repo se escribe en Windows y se prueba en Linux (CI). Sin esto, cada
+# archivo cambia entero al pasar de un sistema al otro y el diff deja de ser legible.
+* text=auto eol=lf
+
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.cfg text eol=lf
+*.txt text eol=lf
+*.in text eol=lf
+*.qvs text eol=lf
+*.dfw text eol=lf
+*.mjs text eol=lf
+
+# Los .bat/.cmd de Windows necesitan CRLF para que `cmd` los lea igual.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.zip binary
+*.whl binary
+*.gz binary
+*.parquet binary
+*.duckdb binary

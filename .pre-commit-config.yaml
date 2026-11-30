@@ -1,0 +1,18 @@
+# Ganchos locales: no instalan nada de internet, usan el utillaje del entorno (`pip install -e .[dev]`).
+#   pip install pre-commit && pre-commit install
+# El CI corre lo mismo, mas la suite y el piso de cobertura (ver CONTRIBUTING.md).
+repos:
+  - repo: local
+    hooks:
+      - id: quality
+        name: ruff + mypy (defectos y tipos)
+        entry: python scripts/quality.py --fast
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: tests-rapidas
+        name: pruebas de lo tocado (sin tenant ni red)
+        entry: python -m pytest -q -x --no-header
+        language: system
+        pass_filenames: false
+        stages: [pre-push]

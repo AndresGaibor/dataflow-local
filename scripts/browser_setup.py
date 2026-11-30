@@ -23,7 +23,7 @@ USER_DATA = {  # donde Chrome escribe DevToolsActivePort cuando la depuracion re
 def run(*cmd: str, timeout: int = 180) -> tuple[int, str]:
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL,
-                           timeout=timeout, shell=os.name == "nt")
+                           timeout=timeout, shell=os.name == "nt", check=False)
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, str(e)
     return p.returncode, (p.stdout + p.stderr).strip()

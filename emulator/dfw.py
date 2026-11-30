@@ -1,5 +1,7 @@
 """Carga y valida archivos .dfw (export de Qlik Cloud Data Flow). Esquema inferido de .dfw reales."""
-import json
+from collections.abc import Callable
+
+from . import jsonio
 
 # processor -> claves obligatorias dentro de configuration (observadas en .dfw reales)
 REQUIRED = {
@@ -58,12 +60,12 @@ LOGICAL_OPS = {"ALL", "ANY"}
 MAX_SCRIPTS, MAX_SCRIPT_OUTPUTS = 50, 2  # limites documentados (data-flow-processor-script.md)
 
 
-def load(path):
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+def load(path: str) -> dict:
+    """El `.dfw` del disco: un objeto JSON (un archivo con otra forma es un error de entrada)."""
+    return jsonio.read_object(path)
 
 
-def _handles(graph):
+def _handles(graph: dict) -> dict:
     """handle_id -> (node, direction, handle_type)"""
     out = {}
     for n in graph["nodes"]:
@@ -73,7 +75,7 @@ def _handles(graph):
     return out
 
 
-def validate_graph(graph, where, sources_meta=None):
+def validate_graph(graph: dict, where: str, sources_meta: set[str] | None = None) -> list[str]:
     errs = []
     e = lambda m: errs.append(f"{where}: {m}")
     nodes = graph.get("nodes", [])
@@ -86,7 +88,8 @@ def validate_graph(graph, where, sources_meta=None):
         e("sin nodo source")
     if where == "dataflow" and "target" not in kinds:
         e("sin nodo target")
-    linked, adj = set(), {i: [] for i in ids}
+    linked: set[str] = set()
+    adj: dict[str, list[str]] = {i: [] for i in ids}
     for ed in graph.get("edges", []):
         a, b = hs.get(ed["sourceHandle"]), hs.get(ed["targetHandle"])
         if not a or not b:
@@ -113,7 +116,7 @@ def validate_graph(graph, where, sources_meta=None):
             _check_processor(n, c["type"], cfg, e, label)
     color = {}
 
-    def dfs(u):
+    def dfs(u: str) -> bool:
         color[u] = 1
         for v in adj[u]:
             if color.get(v) == 1 or (v not in color and dfs(v)):
@@ -133,7 +136,7 @@ def validate_graph(graph, where, sources_meta=None):
     return errs
 
 
-def _check_source(c, e, label, meta):
+def _check_source(c: dict, e: Callable[[str], None], label: str, meta: set[str] | None) -> None:
     p = c.get("properties", {})
     if c["type"] == "linkedSource":  # entrada de un subflow
         return
@@ -147,7 +150,7 @@ def _check_source(c, e, label, meta):
         e(f"{label}: entityId {eid[:8]}.. no esta en 'sources'")
 
 
-def _check_target(c, cfg, e, label):
+def _check_target(c: dict, cfg: dict, e: Callable[[str], None], label: str) -> None:
     if c["type"] == "noOpTarget":  # salida de un subflow
         return
     s = cfg.get("settings", {})
@@ -156,7 +159,7 @@ def _check_target(c, cfg, e, label):
             e(f"{label}: settings.{k} vacio")
 
 
-def _check_processor(n, t, cfg, e, label):
+def _check_processor(n: dict, t: str, cfg: dict, e: Callable[[str], None], label: str) -> None:
     if t not in REQUIRED:
         e(f"{label}: processor desconocido")
         return
@@ -187,7 +190,7 @@ def _check_processor(n, t, cfg, e, label):
         e(f"{label}: union necesita >=2 entradas")
 
 
-def validate(d):
+def validate(d: dict) -> list[str]:
     if "dataflow" not in d or "graph" not in d["dataflow"]:
         return ["no es un .dfw (falta dataflow.graph)"]
     meta = {s["sourceId"] for s in d.get("sources", [])}

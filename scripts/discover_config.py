@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import uuid
+from typing import cast
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -21,6 +22,15 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 MAX_ROUNDS = 12
 _NUMERIC_HINTS = ("start", "end", "length", "width", "count", "position", "index", "precision", "decimals", "digits", "places",
                   "size", "times")
+
+
+def _load_json(path: str) -> dict:
+    """Lee un JSON del disco (los hallazgos de rondas anteriores)."""
+    with open(path, encoding="utf-8") as f:
+        datos = json.load(f)
+    if not isinstance(datos, dict):
+        raise SystemExit(f"{path}: se esperaba un objeto JSON")
+    return datos
 
 
 def set_path(cfg: dict, path: str, value) -> None:
@@ -72,7 +82,7 @@ def _graph(ctype: str, cfg: dict, entity: str) -> dict:
     f = Flow("emu_p_discover")
     src = f.dataset("clientes", "clientes.csv", pb.CLIENTES)
     f.chain(src, f.proc(ctype, "p", cfg), f.target("Destino", "emu_p_discover"))
-    g = copy.deepcopy(f.dump()["dataflow"]["graph"])
+    g = cast(dict, copy.deepcopy(f.dump()["dataflow"]["graph"]))
     for n in g["nodes"]:
         if n["component"]["type"] == "analyticsSource":
             n["component"]["properties"]["dataEntity"]["entityId"] = entity
@@ -95,7 +105,10 @@ def discover(remote, clone, entity: str, ctype: str, subtype: str | None):
             if not found:
                 return cfg, "ERROR: " + msg.replace("\n", " ")[:240]
             parent, field, values = found
-            (cfg.get(parent) if isinstance(cfg.get(parent), dict) else cfg)[field] = values[0]
+            destino = cfg.get(parent)
+            if not isinstance(destino, dict):
+                destino = cfg
+            destino[field] = values[0]
             continue
         viol = res.validity.get("nodesConstraintViolations") or []
         missing = [v["parameters"]["attributePath"] for v in viol if v.get("code") == "VALUE_MISSING_ON_REQUIRED_FIELD"]
@@ -114,7 +127,7 @@ def main(args: list[str]) -> int:
     remote = Remote(b)
     entity = pb.base_entity(remote)
     out_path = os.path.join(ROOT, "out", "discovered_configs.json")
-    found = json.load(open(out_path, encoding="utf-8")) if os.path.exists(out_path) else {}
+    found = _load_json(out_path) if os.path.exists(out_path) else {}
     for arg in args:
         ctype, _, subtype = arg.partition(":")
         clone = remote.clone(BASE_APP_ID, "emu_v_" + uuid.uuid4().hex[:8])
@@ -125,10 +138,13 @@ def main(args: list[str]) -> int:
         found[arg] = {"config": cfg, "resultado": result}
         print(f"{arg:34} {result[:70]}\n   {json.dumps(cfg, ensure_ascii=False)}", flush=True)
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
-        json.dump(found, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(found, f, ensure_ascii=False, indent=1)
     return 0
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
+    from emulator.console import utf8_stdout
+
+    utf8_stdout()
     sys.exit(main(sys.argv[1:]))

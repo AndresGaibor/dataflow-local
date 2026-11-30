@@ -6,8 +6,11 @@ escritura y sin API key: usa la sesion de Chrome ya iniciada en Qlik Cloud, a tr
 """
 import argparse
 import copy
+import contextlib
 import json
 import os
+
+from .console import utf8
 import re
 import subprocess
 import sys
@@ -15,6 +18,7 @@ import tempfile
 import time
 import urllib.parse
 import uuid
+from typing import Any, cast
 
 from .bridge import PREFIX, ROOT, SANDBOX_SPACE_ID, valid_id
 
@@ -25,6 +29,7 @@ MAX_STALE_PUTS = 6  # igual que Remote.push_graph: un PUT mas por cada nivel de 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "processors.json"), encoding="utf-8") as _f:
     PROCESSORS = json.load(_f)
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+APP_ID = re.compile(r"[A-Za-z0-9]{24}")  # id de app del tenant (el dataflow va aparte)
 
 
 class FlowError(Exception):
@@ -44,14 +49,15 @@ _JS = r"""async page => {
 }"""
 
 
-def run_js(script: str):
+def run_js(script: str) -> Any:
     """Corre un `async page => ...` en la sesion de playwright-cli y devuelve su valor ya decodificado."""
     fd, tmp = tempfile.mkstemp(suffix=".js")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(script)
     try:
         p = subprocess.run(["playwright-cli", f"-s={SESSION}", "--raw", "run-code", f"--filename={tmp}"],
-                           capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=90, shell=os.name == "nt")
+                           capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=90,
+                           shell=os.name == "nt", check=False)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise FlowError(f"playwright-cli no responde: {e}") from e
     finally:
@@ -61,14 +67,12 @@ def run_js(script: str):
     except ValueError as e:
         raise FlowError(f"sesion '{SESSION}' no disponible (attach: playwright-cli attach --cdp=chrome): {(p.stdout + p.stderr)[:200]}") from e
     if isinstance(value, str):  # el script devolvio JSON.stringify(...): se decodifica la segunda vez
-        try:
+        with contextlib.suppress(ValueError):
             value = json.loads(value)
-        except ValueError:
-            pass
     return value
 
 
-def call(method: str, path: str, body=None):
+def call(method: str, path: str, body: object = None) -> Any:
     r = run_js(_JS.replace("ARGS", json.dumps([method, path, body])))
     if r["status"] == 0 or r["status"] >= 400:
         raise FlowError(f"{method} {path} -> {r['status']}: {r['body'][:300]}")
@@ -125,7 +129,7 @@ def capture_summary(items: list, only: str = "") -> str:
         url = re.sub(r"^https?://[^/]+", "", str(it.get("url") or ""))
         if only and only not in url:
             continue
-        rows.append(f"{str(it.get('method')):6} {url[:78]:78} {it.get('status')}  "
+        rows.append(f"{it.get('method')!s:6} {url[:78]:78} {it.get('status')}  "
                     f"req {len(it.get('req') or ''):6}  res {len(it.get('res') or ''):6}")
     return "\n".join(rows) or "sin peticiones capturadas"
 
@@ -144,15 +148,15 @@ def capture_cdp(seconds: int = 120, out: str = "out/captures/cdp.jsonl", match: 
         p = subprocess.run(["node", script, "--port", os.environ.get("DFEMU_CDP_PORT", "9222"),
                             "--match", match, "--out", out, "--seconds", str(int(seconds))],
                            capture_output=True, text=True, encoding="utf-8", timeout=seconds + 60,
-                           shell=os.name == "nt")
+                           shell=os.name == "nt", check=False)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise FlowError(f"no se pudo grabar con CDP: {e}") from e
     lineas = []
     if os.path.exists(out):
         with open(out, encoding="utf-8") as f:
-            for l in f:
+            for linea in f:
                 try:
-                    o = json.loads(l)
+                    o = json.loads(linea)
                 except ValueError:
                     continue
                 if o.get("method"):
@@ -235,23 +239,24 @@ def check_writable(df: dict) -> None:
     name = df.get("name", "")
     if name in _allowed_names():
         return
-    app = valid_id(aid := (df.get("context") or {}).get("dataAppId", "")) and call("GET", f"v1/apps/{aid}") or {}
+    app = (valid_id(aid := (df.get("context") or {}).get("dataAppId", "")) and call("GET", f"v1/apps/{aid}")) or {}
     attrs = app.get("attributes") or {}
     if not (str(attrs.get("name", "")).startswith(PREFIX) and attrs.get("spaceId") == SANDBOX_SPACE_ID):
         raise FlowError(f"'{name}' no se puede escribir: no es emu_* del espacio de pruebas ni esta en allow_flows de dfemu.local.json")
 
 
 # --- operaciones sobre el grafo (puras) -------------------------------------------------------
-def find_node(g: dict, ref: str) -> dict:
+def find_node(g: dict[str, Any], ref: str) -> dict[str, Any]:
     """La etiqueta exacta manda sobre el prefijo del id: un uuid puede empezar por las mismas letras."""
     hits = ([n for n in g["nodes"] if n["label"].lower() == ref.lower()]
             or [n for n in g["nodes"] if n["id"].startswith(ref)])
     if len(hits) != 1:
         raise FlowError(f"nodo '{ref}': {len(hits)} coincidencias entre {[n['id'][:8] + ' ' + n['label'] for n in g['nodes']]}")
-    return hits[0]
+    return cast(dict[str, Any], hits[0])
 
 
-def _handle(n: dict, side: str, kind: str = "DEFAULT"):
+def _handle(n: dict, side: str, kind: str = "DEFAULT") -> dict | None:
+    """Primer puerto del nodo con ese tipo, o None si el nodo no lo tiene."""
     return next((h for h in (n.get("handles") or {}).get(side, []) if h["type"] == kind), None)
 
 
@@ -416,11 +421,17 @@ def render(df: dict, full: bool = False) -> str:
 
 # --- flujos -----------------------------------------------------------------------------------
 def resolve(ref: str) -> dict:
+    """El flujo por nombre exacto o por id (id de app de 24 caracteres, o id de dataflow)."""
+    if APP_ID.fullmatch(ref):
+        try:
+            return cast(dict[str, Any], call("GET", f"v1/dataflows/{call('GET', f'v1/dataflow-apps/{ref}')['dataflowId']}"))
+        except FlowError:
+            raise FlowError(f"no existe una app `{ref}`") from None
     if UUID.fullmatch(ref):
         try:
-            return call("GET", f"v1/dataflows/{call('GET', f'v1/dataflow-apps/{ref}')['dataflowId']}")
+            return cast(dict[str, Any], call("GET", f"v1/dataflows/{call('GET', f'v1/dataflow-apps/{ref}')['dataflowId']}"))
         except FlowError:
-            return call("GET", f"v1/dataflows/{ref}")
+            return cast(dict[str, Any], call("GET", f"v1/dataflows/{ref}"))
     items = call("GET", "v1/items?resourceType=app&limit=100&name=" + urllib.parse.quote(ref)) or {}
     hits = [i for i in (items.get("data") or []) if i.get("name") == ref and i.get("resourceSubType") == "dataflow-prep"]
     if len(hits) != 1:
@@ -465,7 +476,7 @@ def _json(s: str) -> dict:
     return v
 
 
-def run(a) -> str:
+def run(a: argparse.Namespace) -> str:
     if a.action == "ls":
         items = call("GET", "v1/items?resourceType=app&limit=100") or {}
         return "\n".join(f"{(i.get('resourceAttributes') or {}).get('id') or i['resourceId']}  {i['name']}"
@@ -516,7 +527,7 @@ def run(a) -> str:
     return push(df, g, a.apply)
 
 
-def main(argv=None) -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="dfemu flow", description="Control compacto de flujos (sesion de Chrome via playwright-cli)")
     sub = ap.add_subparsers(dest="action", required=True)
     w = argparse.ArgumentParser(add_help=False)
@@ -549,7 +560,7 @@ def main(argv=None) -> int:
     s.add_argument("flow"), s.add_argument("node")
     s = sub.add_parser("restore", help="vuelve a un backup", parents=[w])
     s.add_argument("flow"), s.add_argument("file")
-    sys.stdout.reconfigure(encoding="utf-8")  # las etiquetas llevan tildes; la consola de Windows no es UTF-8
+    utf8()  # las etiquetas llevan tildes; la consola de Windows no es UTF-8
     try:
         print(run(ap.parse_args(argv)))
     except FlowError as e:

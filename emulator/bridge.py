@@ -4,8 +4,10 @@ import os
 import re
 import subprocess
 import tempfile
-from datetime import datetime, timezone
-from typing import Any, Callable
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
 
 # Espacio de pruebas donde se permite escribir. Sin valor por omision: se configura
 # con DFEMU_SPACE_ID para que ninguna instalacion escriba en un tenant ajeno.
@@ -23,14 +25,14 @@ class SafetyError(Exception):
 
 
 class BridgeError(Exception):
-    def __init__(self, msg, rc=1, stderr=""):
+    def __init__(self, msg: str, rc: int = 1, stderr: str = "") -> None:
         super().__init__(msg)
         self.rc = rc
         self.stderr = stderr
 
 
 class DryRun(Exception):
-    def __init__(self, method, path, body):
+    def __init__(self, method: str, path: str, body: object) -> None:
         super().__init__(f"simulado: {method} {path}")
         self.method = method
         self.path = path
@@ -58,7 +60,7 @@ def qlik_runner(args: list[str]) -> tuple[int, str, str]:
     if os.environ.get("DFEMU_QLIK_CONTEXT") and args[:1] != ["context"]:  # otro contexto sin activarlo; `context ...` los gestiona `setup`
         args = ["--context", os.environ["DFEMU_QLIK_CONTEXT"], *args]
     try:
-        p = subprocess.run([exe, *args], capture_output=True, text=True, encoding="utf-8",
+        p = subprocess.run([exe, *args], capture_output=True, text=True, encoding="utf-8", check=False,
                            stdin=subprocess.DEVNULL, timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return 124, "", f"timeout tras {TIMEOUT_S}s"
@@ -78,10 +80,52 @@ def _parse(out: str) -> Any:
         raise BridgeError(f"salida no JSON: {out[:200]}") from e
 
 
+# --- reintentos de lecturas transitorias ------------------------------------------------
+# Solo se reintentan las LECTURAS (GET): un error transitorio del tenant no debe duplicar una
+# escritura. Los codigos que se ven en la practica estan medidos en el banco de pruebas
+# (RELOADS-010, GENERIC ABORTED, 429/5xx por rate limit y rc=124 por timeout).
+_TRANSITORIOS = ("RELOADS-010", "GENERIC ABORTED", "ECONNRESET", "ETIMEDOUT", "TIMEOUT", "TRY AGAIN")
+
+
+def retries() -> int:
+    """Reintentos extra de una lectura; se lee en cada llamada para ajustarlo sin reinstalar."""
+    try:
+        return max(0, int(os.environ.get("DFEMU_RETRIES", "2")))
+    except ValueError:
+        return 2
+
+
+def backoff_s() -> float:
+    """Espera inicial entre reintentos (se duplica en cada intento)."""
+    try:
+        return max(0.0, float(os.environ.get("DFEMU_RETRY_BACKOFF", "0.5")))
+    except ValueError:
+        return 0.5
+
+
+def transient(err: BridgeError) -> bool:
+    """¿El fallo se pasa solo? (timeout, rate limit, 5xx o los codigos medidos en el tenant).
+
+    La CLI devuelve rc=1 con el estado HTTP dentro del mensaje, asi que no basta con mirar `rc`.
+    """
+    texto = f"{err} {getattr(err, 'stderr', '')}".upper()
+    if err.rc in (124, 429, 500, 502, 503, 504):
+        return True
+    if re.search(r"\b(429|500|502|503|504)\b", texto):  # 5xx/rate limit dentro del mensaje
+        return True
+    return any(t in texto for t in _TRANSITORIOS)
+
+
 ID_RE = re.compile(r"[A-Za-z0-9_-]+")  # ids que se interpolan en rutas de búsqueda
 
 
 def valid_id(x: Any) -> bool:
+    """`True` si la cadena se puede interpolar en una ruta sin romperla.
+
+    No dice que el id exista ni que tenga la forma del tenant (una app son 24 caracteres, un
+    grafo un UUID): eso se comprueba donde se usa. Aqui solo se descartan `/`, `.`, espacios y
+    comillas, que son los que cambian la ruta o el cuerpo de una peticion.
+    """
     return isinstance(x, str) and ID_RE.fullmatch(x) is not None
 
 
@@ -114,7 +158,14 @@ class Bridge:
                 json.dump(body, f, ensure_ascii=False)
             args += ["--body-file", tmp]
         try:
-            return _parse(self._run(args))
+            intentos = retries() if method.upper() == "GET" else 0  # escribir no se reintenta nunca
+            for intento in range(intentos + 1):
+                try:
+                    return _parse(self._run(args))
+                except BridgeError as e:
+                    if intento >= intentos or not transient(e):
+                        raise
+                    time.sleep(backoff_s() * (2 ** intento))
         finally:
             if tmp:
                 os.remove(tmp)
@@ -207,7 +258,7 @@ class Bridge:
 
     def _audit(self, method: str, path: str, applied: bool) -> None:
         os.makedirs(os.path.dirname(self._audit_path) or ".", exist_ok=True)
-        line = {"ts": datetime.now(timezone.utc).isoformat(), "method": method, "path": path,
+        line = {"ts": datetime.now(UTC).isoformat(), "method": method, "path": path,
                 "applied": applied}
         with open(self._audit_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")

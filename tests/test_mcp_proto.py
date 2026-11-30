@@ -3,9 +3,7 @@ import io
 import json
 import os
 import sys
-import types
 
-import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -98,7 +96,7 @@ def _servidor_con_progreso(tmp_path):
         return "hecho"
 
     mcp.REGISTRY.setdefault("dfemu_progress_test", ("read", "prueba", mcp._schema({}), "falso"))
-    setattr(s.tools, "falso", falso)
+    s.tools.falso = falso
     return s
 
 

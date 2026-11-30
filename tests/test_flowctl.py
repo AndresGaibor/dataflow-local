@@ -1,3 +1,7 @@
+import json
+import os
+from types import SimpleNamespace
+
 import pytest
 
 from emulator import flowctl
@@ -243,3 +247,149 @@ def test_capture_adopt_sin_peticiones_utiles_lo_dice(tmp_path):
 def test_capture_adopt_sin_fichero_falla(tmp_path):
     with pytest.raises(flowctl.FlowError):
         flowctl.capture_adopt(str(tmp_path / "no-existe.jsonl"))
+
+
+# ----- transporte por playwright-cli y despacho del comando -----------------------------------
+
+class _Proc:
+    def __init__(self, stdout="", stderr="", returncode=0):
+        self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
+
+
+def test_run_js_decodifica_el_doble_json_y_borra_el_temporal(monkeypatch):
+    """El script devuelve JSON.stringify(...) dentro de JSON: se decodifica dos veces y no deja basura."""
+    visto = {}
+
+    def falso(args, **kw):
+        visto["tmp"] = args[-1].split("=", 1)[1]
+        with open(visto["tmp"], encoding="utf-8") as f:
+            visto["codigo"] = f.read()
+        return _Proc(stdout=json.dumps(json.dumps({"a": 1})))
+
+    monkeypatch.setattr(flowctl.subprocess, "run", falso)
+    assert flowctl.run_js("async page => 1") == {"a": 1}
+    assert visto["codigo"] == "async page => 1"
+    assert not os.path.exists(visto["tmp"]), "el temporal del script se borra siempre"
+
+
+def test_run_js_sin_sesion_dice_como_engancharla(monkeypatch):
+    monkeypatch.setattr(flowctl.subprocess, "run", lambda args, **kw: _Proc(stdout="no soy json"))
+    with pytest.raises(flowctl.FlowError) as e:
+        flowctl.run_js("x")
+    assert "attach" in str(e.value) and flowctl.SESSION in str(e.value)
+
+
+def test_run_js_si_playwright_no_responde(monkeypatch):
+    def revienta(args, **kw):
+        raise OSError("playwright-cli no existe")
+
+    monkeypatch.setattr(flowctl.subprocess, "run", revienta)
+    with pytest.raises(flowctl.FlowError, match="no responde"):
+        flowctl.run_js("x")
+
+
+def test_call_traduce_el_estado_y_el_cuerpo_de_la_pestana(monkeypatch):
+    monkeypatch.setattr(flowctl, "run_js", lambda js: {"status": 400, "body": "VALUE_MISSING_ON_REQUIRED_FIELD"})
+    with pytest.raises(flowctl.FlowError, match="400: VALUE_MISSING"):
+        flowctl.call("PUT", "v1/dataflows/x")
+    monkeypatch.setattr(flowctl, "run_js", lambda js: {"status": 0, "body": "no hay pestana de Qlik"})
+    with pytest.raises(flowctl.FlowError, match="no hay pestana"):
+        flowctl.call("GET", "v1/items")
+    monkeypatch.setattr(flowctl, "run_js", lambda js: {"status": 204, "body": "  "})
+    assert flowctl.call("DELETE", "v1/x") is None  # respuesta sin cuerpo
+    monkeypatch.setattr(flowctl, "run_js", lambda js: {"status": 200, "body": '{"graph": {}}'})
+    assert flowctl.call("GET", "v1/dataflows/x") == {"graph": {}}
+
+
+def test_cfg_tiene_que_ser_un_objeto_json():
+    assert flowctl._json("") == {}
+    for malo in ("[1, 2]", "{roto", '"texto"'):
+        with pytest.raises(flowctl.FlowError, match="JSON"):
+            flowctl._json(malo)
+
+
+def test_run_types_lista_el_catalogo_completo():
+    lineas = flowctl.run(SimpleNamespace(action="types")).splitlines()
+    assert len(lineas) == len(flowctl.PROCESSORS) == 24
+    assert any(linea.startswith("filter") for linea in lineas)
+
+
+def test_run_ls_deja_solo_los_flujos(monkeypatch):
+    monkeypatch.setattr(flowctl, "call", lambda *a: {"data": [
+        {"resourceId": "1" * 24, "name": "emu_uno", "resourceSubType": "dataflow-prep"},
+        {"resourceId": "2" * 24, "name": "otra_app", "resourceSubType": "app"}]})
+    salida = flowctl.run(SimpleNamespace(action="ls"))
+    assert "emu_uno" in salida and "otra_app" not in salida
+
+
+def _df():
+    return {"id": "d", "name": "emu_demo", "graph": _graph()}
+
+
+def test_run_restore_acepta_la_copia_y_el_volcado(monkeypatch, tmp_path):
+    monkeypatch.setattr(flowctl, "resolve", lambda ref: _df())
+    subido = {}
+
+    def falso_push(df, g, apply):
+        subido["g"] = g
+        return "subido"
+
+    monkeypatch.setattr(flowctl, "push", falso_push)
+    copia = tmp_path / "copia.json"
+    copia.write_text(json.dumps({"app": "a", "d": _df()}), encoding="utf-8")
+    assert flowctl.run(SimpleNamespace(action="restore", flow="emu_demo", file=str(copia), apply=False)) == "subido"
+    assert subido["g"] == _df()["graph"]
+    volcado = tmp_path / "volcado.json"
+    volcado.write_text(json.dumps({"graph": {"nodes": [], "edges": []}}), encoding="utf-8")
+    flowctl.run(SimpleNamespace(action="restore", flow="emu_demo", file=str(volcado), apply=False))
+    assert subido["g"] == {"nodes": [], "edges": []}
+
+
+def test_run_backup_copia_a_disco_sin_llamar_al_tenant(monkeypatch, tmp_path):
+    monkeypatch.setattr(flowctl, "resolve", lambda ref: {**_df(), "name": "emu_demo/flujo raro"})
+    monkeypatch.setattr(flowctl, "BACKUPS", str(tmp_path / "backups"))
+    monkeypatch.setattr(flowctl, "call", lambda *a: pytest.fail("backup no llama al tenant"))
+    ruta = flowctl.run(SimpleNamespace(action="backup", flow="emu_demo"))
+    assert os.path.isfile(ruta) and "emu_demo_flujo_raro" in os.path.basename(ruta)
+
+
+def test_run_add_acepta_el_nombre_de_la_paleta_y_valida_el_feed(monkeypatch):
+    monkeypatch.setattr(flowctl, "resolve", lambda ref: _df())
+    capturado = {}
+
+    def falso_push(df, g, apply):
+        capturado["g"] = g
+        return "ok"
+
+    monkeypatch.setattr(flowctl, "push", falso_push)
+    a = SimpleNamespace(action="add", flow="emu_demo", type="Filtro", after="src", label="F", cfg="",
+                        feed=[], apply=False)
+    flowctl.run(a)
+    assert capturado["g"]["nodes"][-1]["component"]["type"] == "filter"
+    a.feed = ["LOOKUP"]  # sin PUERTO=NODO
+    with pytest.raises(flowctl.FlowError, match="--feed"):
+        flowctl.run(a)
+
+
+# ----- el comando tal como lo llama un agente ------------------------------------------------
+
+def test_main_imprime_el_grafo_y_sale_con_0(monkeypatch, capsys):
+    monkeypatch.setattr(flowctl, "resolve", lambda ref: _df())
+    monkeypatch.setattr(flowctl, "render", lambda df, full=False: "src -> dst")
+    assert flowctl.main(["show", "emu_demo"]) == 0
+    assert "src -> dst" in capsys.readouterr().out
+
+
+def test_main_types_no_necesita_flujo_ni_navegador(capsys):
+    assert flowctl.main(["types"]) == 0
+    assert len(capsys.readouterr().out.split()) >= 24
+
+
+def test_main_un_error_del_flujo_sale_con_el_mensaje(monkeypatch, capsys):
+    def falla(ref):
+        raise flowctl.FlowError(f"flujo '{ref}': 0 coincidencias; use el id")
+
+    monkeypatch.setattr(flowctl, "resolve", falla)
+    with pytest.raises(SystemExit) as e:
+        flowctl.main(["show", "no_existe"])
+    assert "0 coincidencias" in str(e.value)

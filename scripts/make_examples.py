@@ -5,7 +5,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from emulator.builder import Flow, agg, calc, flt, join, sel  # noqa: E402
+from emulator.builder import Flow, agg, flt, join  # noqa: E402
 
 TX = ["transaccion_id", "cuenta_id", "cliente_id", "fecha_ts", "fecha_raw", "tipo", "monto", "monto_texto", "canal", "ciudad", "comercio", "estado"]
 CUENTAS = ["cuenta_id", "cliente_id", "tipo_cuenta", "saldo", "estado", "fecha_apertura"]

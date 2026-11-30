@@ -158,8 +158,8 @@ BYPASS = [
     ("c_rem_quote", f"REM it's a note; STORE t INTO [{GDDEST}] (txt); SET x='a';"),
     ("d_unbracketed_lib", f"LOAD * FROM lib://A/f.csv (txt);\r\nSTORE [t] INTO [{GDDEST}] (txt);"),
     ("e_bom", f"﻿STORE t INTO [{GDDEST}] (txt);"),
-    ("ordinary_then_hidden", f"STORE t INTO [lib://Entrenamiento Dataflow:DataFiles/ok.csv] (txt);\r\n"
-                             f"IF 1=1 THEN STORE u INTO [{GDDEST}] (txt); END IF"),
+    ("ordinary_then_hidden", (f"STORE t INTO [lib://Entrenamiento Dataflow:DataFiles/ok.csv] (txt);\r\n"
+                              f"IF 1=1 THEN STORE u INTO [{GDDEST}] (txt); END IF")),
     ("exploit_single_quote", EXPLOIT_SINGLE),
     ("exploit_double_quote", EXPLOIT_DOUBLE),
 ]

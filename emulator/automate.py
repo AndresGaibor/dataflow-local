@@ -4,9 +4,10 @@ Todo pasa por el `Bridge`, asi que solo toca objetos `emu_*` del espacio de
 pruebas y simula salvo que se pase `--apply`. Las rutas son las vigentes
 (`api/workflows/automations`); `api/v1/automations` esta deprecada.
 """
-import os
 
-from .bridge import PREFIX, SANDBOX_SPACE_ID, SafetyError, valid_id
+from typing import Any
+
+from .bridge import PREFIX, SANDBOX_SPACE_ID, Bridge, SafetyError, valid_id
 
 BASE = "workflows/automations"  # la CLI ya antepone /api
 
@@ -17,28 +18,28 @@ def _id(automation_id: str) -> str:
     return automation_id
 
 
-def _rows(resp) -> list[dict]:
+def _rows(resp: dict | list | None) -> list[dict]:
     """La API devuelve la lista pelada; algunos proxies la envuelven en `data`."""
     if isinstance(resp, list):
         return resp
     return (resp or {}).get("data") or []
 
 
-def ls(bridge) -> list[dict]:
+def ls(bridge: Bridge) -> list[dict]:
     """Automatizaciones visibles para la credencial."""
     return _rows(bridge.get(BASE))
 
 
-def show(bridge, automation_id: str) -> dict:
+def show(bridge: Bridge, automation_id: str) -> dict:
     """Definición completa (incluye `workspace`, los bloques del editor)."""
     return bridge.get(f"{BASE}/{_id(automation_id)}") or {}
 
 
-def new(bridge, name: str, workspace: dict | None = None, description: str = "") -> dict:
+def new(bridge: Bridge, name: str, workspace: dict | None = None, description: str = "") -> dict:
     """Crea una automatización; el nombre debe empezar por `emu_`."""
     if not name.startswith(PREFIX):
         raise SafetyError(f"el nombre debe empezar por {PREFIX!r}: {name!r}")
-    body = {"name": name, "spaceId": SANDBOX_SPACE_ID}
+    body: dict[str, Any] = {"name": name, "spaceId": SANDBOX_SPACE_ID}
     if workspace is not None:
         body["workspace"] = workspace
     if description:
@@ -46,26 +47,26 @@ def new(bridge, name: str, workspace: dict | None = None, description: str = "")
     return bridge.post(BASE, body) or {}
 
 
-def set(bridge, automation_id: str, **fields) -> dict:
+def set(bridge: Bridge, automation_id: str, **fields: object) -> dict:
     """Actualiza campos de una automatización (por omision: lo que ya tiene)."""
     _id(automation_id)
     body = {"name": fields.pop("name", None) or show(bridge, automation_id).get("name"), **fields}
     return bridge.put(f"{BASE}/{automation_id}", {k: v for k, v in body.items() if v is not None}) or {}
 
 
-def rm(bridge, automation_id: str) -> None:
+def rm(bridge: Bridge, automation_id: str) -> None:
     bridge.delete(f"{BASE}/{_id(automation_id)}")
 
 
-def enable(bridge, automation_id: str) -> dict:
+def enable(bridge: Bridge, automation_id: str) -> dict:
     return bridge.post(f"{BASE}/{_id(automation_id)}/actions/enable", {}) or {}
 
 
-def disable(bridge, automation_id: str) -> dict:
+def disable(bridge: Bridge, automation_id: str) -> dict:
     return bridge.post(f"{BASE}/{_id(automation_id)}/actions/disable", {}) or {}
 
 
-def copy(bridge, automation_id: str, name: str) -> dict:
+def copy(bridge: Bridge, automation_id: str, name: str) -> dict:
     """Duplica una automatización con un nombre nuevo (también `emu_`)."""
     if not name.startswith(PREFIX):
         raise SafetyError(f"el nombre debe empezar por {PREFIX!r}: {name!r}")
@@ -73,7 +74,7 @@ def copy(bridge, automation_id: str, name: str) -> dict:
                        {"name": name, "spaceId": SANDBOX_SPACE_ID}) or {}
 
 
-def run(bridge, automation_id: str, context: str = "api") -> dict:
+def run(bridge: Bridge, automation_id: str, context: str = "api") -> dict:
     """Lanza una ejecución (escribe: sin `--apply` el Bridge simula).
 
     `context` es obligatorio y hoy solo admite `"api"` (medido: sin el, el
@@ -82,13 +83,13 @@ def run(bridge, automation_id: str, context: str = "api") -> dict:
     return bridge.post(f"{BASE}/{_id(automation_id)}/runs", {"context": context}) or {}
 
 
-def runs(bridge, automation_id: str) -> list[dict]:
+def runs(bridge: Bridge, automation_id: str) -> list[dict]:
     return _rows(bridge.get(f"{BASE}/{_id(automation_id)}/runs"))
 
 
-def run_get(bridge, automation_id: str, run_id: str) -> dict:
+def run_get(bridge: Bridge, automation_id: str, run_id: str) -> dict:
     return bridge.get(f"{BASE}/{_id(automation_id)}/runs/{_id(run_id)}") or {}
 
 
-def stop(bridge, automation_id: str, run_id: str) -> dict:
+def stop(bridge: Bridge, automation_id: str, run_id: str) -> dict:
     return bridge.post(f"{BASE}/{_id(automation_id)}/runs/{_id(run_id)}/actions/stop", {}) or {}

@@ -15,7 +15,7 @@ def _app(app_id: str) -> str:
     return app_id
 
 
-def _rows(resp) -> list[dict]:
+def _rows(resp: dict | list | None) -> list[dict]:
     return resp.get("data", []) if isinstance(resp, dict) else (resp or [])
 
 

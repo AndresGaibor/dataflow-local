@@ -11,7 +11,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from emulator import flowctl, uictl  # noqa: E402
+from emulator import flowctl, uictl
 
 
 def main(flow: str, src: str, names: list[str]) -> None:

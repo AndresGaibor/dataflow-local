@@ -128,7 +128,7 @@ def test_check_reports_missing_and_returns_zero_when_complete(tmp_path, page_url
     assert ds.check(page_urls, tmp_path)["missing"] == page_urls
     ds.sync(page_urls, tmp_path, fetch=fetch)
     assert ds.check(page_urls, tmp_path)["missing"] == []
-    assert ds.check(page_urls + [URL + "?x=1"], tmp_path)["missing"] == [URL + "?x=1"]
+    assert ds.check([*page_urls, URL + "?x=1"], tmp_path)["missing"] == [URL + "?x=1"]
 
 
 def test_offline_corpus_has_no_broken_image_links():

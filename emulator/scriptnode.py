@@ -10,17 +10,18 @@ hallazgos.
 import copy
 import re
 import uuid
+from typing import Any, cast
 
 from .builder import Flow
 from .bridge import PREFIX
 from .remote import Remote, UnsupportedGraph, PushResult
 
 
-def _node(graph: dict, label: str, kind: str) -> dict:
+def _node(graph: dict[str, Any], label: str, kind: str) -> dict[str, Any]:
     found = [n for n in graph["nodes"] if n.get("label") == label and n.get("type") == kind]
     if not found:
         raise UnsupportedGraph(f"en el flujo base no hay un nodo {kind} con la etiqueta {label!r}")
-    return found[0]
+    return cast(dict[str, Any], found[0])
 
 
 def reduced_graph(graph: dict, source_label: str, node_label: str, script: str, target_file: str) -> dict:

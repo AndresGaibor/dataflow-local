@@ -41,13 +41,12 @@ Cuarenta, agrupadas por área (la tabla la genera `dfemu mcp --markdown` desde e
 La primera llamada debería ser `dfemu_guide`.
 
 <!-- herramientas:inicio -->
-<!-- herramientas:inicio -->
 | Herramienta | Riesgo | Para qué |
 | --- | --- | --- |
 | `dfemu_automation_copy` | write | Duplica una automatizacion emu_ con otro nombre emu_. |
 | `dfemu_automation_create` | write | Crea una automatizacion emu_. |
 | `dfemu_automation_delete` | destructive | Borra una automatizacion emu_ (exige confirm y permiso). |
-| `dfemu_automation_run` | execute | Ejecuta una automatizacion emu_ (exige confirm). |
+| `dfemu_automation_run` | execute | Ejecuta una automatizacion emu_ (exige confirm). Con wait=false devuelve el id al instante; con wait=true sigue el estado hasta el final o hasta `timeout`. |
 | `dfemu_automation_runs` | read | Ejecuciones de una automatizacion. |
 | `dfemu_automation_set_enabled` | write | Habilita o deshabilita una automatizacion emu_. |
 | `dfemu_automation_show` | read | Definicion completa de una automatizacion. |
@@ -77,7 +76,7 @@ La primera llamada debería ser `dfemu_guide`.
 | `dfemu_processor_definition` | read | Definición del servidor para un processor: configuración inicial y puertos. |
 | `dfemu_processors` | read | Catalogo de processors y que casos tienen medidos. |
 | `dfemu_script_get` | read | Script de Qlik actual de una app emu_. |
-| `dfemu_script_set` | write | Sube un script de Qlik a una app emu_ (texto o archivo). |
+| `dfemu_script_set` | write | Sube un script de Qlik a una app emu_. Valida antes de escribir: si el servidor da errores no sube nada, salvo `force=true`. |
 | `dfemu_script_translate` | read | Traduce un script de Qlik a SQL de DuckDB. |
 | `dfemu_script_validate` | read | Pide al servidor que valide un script (no escribe). |
 | `dfemu_status` | read | Que objetos emu_ hay ahora en el espacio de pruebas. |
@@ -124,6 +123,17 @@ responde qué petición habría hecho (el mismo `DryRun` del CLI).
 Además, toda escritura se limita a objetos `emu_*`: el nombre se comprueba en el servidor antes de
 tocar el tenant, así que un `dfemu_flow_push` con nombre `produccion` se rechaza sin llamar a la API.
 Es la misma regla de `CLAUDE.md`, aplicada aquí en código y con prueba propia.
+
+## Qué garantiza, por área
+
+| Área | Garantías del servidor |
+|---|---|
+| **Dataflow** (`dfemu_flow_*`) | Solo flujos `emu_*`; **copia en `out/backups/` antes de cada `PUT`** (la ruta vuelve en la respuesta); un processor que no está en el catálogo se rechaza sin llamar a la API; `flow_create` borra la app si falla a mitad, para no dejar un `emu_` a medias; `flow_push` valida en un clon y lo descarta. |
+| **Qlik script** (`dfemu_script_*`) | `script_set` **valida antes de escribir**: si el servidor da errores no sube nada (con `force: true` sí, y lo dice); `script_get` corta a 40 000 caracteres para no inundar el contexto; la escritura exige el prefijo `emu_`. |
+| **Automate** (`dfemu_automation_*`, `dfemu_task_*`) | Crear, habilitar y copiar exigen nombre `emu_*`; ejecutar, parar y arrancar exigen `confirm: true`; borrar exige además `DFEMU_MCP_ALLOW_DESTRUCTIVE=1`. `automation_run` acepta `wait: false` (devuelve el id al instante) y `timeout`. |
+
+En las tres áreas **los errores vuelven redactados** (`emulator/redact.py`): sin el host del tenant,
+sin URL y sin nada con pinta de clave, aunque el `stderr` de la CLI de Qlik los traiga.
 
 ## Auditoría
 
