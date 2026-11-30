@@ -60,6 +60,7 @@ def routes(flow_name="emu_demo"):
         ("PATCH", f"scheduling/tasks/{A}"): {},
         ("DELETE", f"scheduling/tasks/{A}"): {},
         ("GET", f"scheduling/tasks/{A}"): {"id": A, "resourceId": APP, "enabled": True},
+        ("POST", "v1/apps/validatescript"): {"Errors": []},  # script_set valida antes de escribir
         ("CLI", "app script set"): "",
     }
 

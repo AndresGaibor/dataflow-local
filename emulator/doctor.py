@@ -7,7 +7,6 @@ Regla de seguridad del repo: aquí nunca se imprime la API key, ni el host del t
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import sys
 from collections.abc import Callable
@@ -15,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import __version__, bridge
+from . import __version__, bridge, redact
 
 OK, FALTA, AVISO = "ok", "falta", "aviso"
 _PLACEHOLDER_SPACE = "000000000000000000000000"
@@ -37,9 +36,8 @@ class Resultado:
 
 
 def _sin_host(texto: str) -> str:
-    """Quita URL y cualquier cosa que parezca un host para no publicar el del tenant."""
-    texto = re.sub(r"https?://[^\s'\"]+", "<tenant>", texto)
-    return re.sub(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\b", "<host>", texto, flags=re.IGNORECASE)
+    """Quita URL y host: el mismo filtro que usan los errores del MCP (`emulator/redact.py`)."""
+    return redact.texto(texto, limite=len(texto))
 
 
 def check_python() -> Resultado:

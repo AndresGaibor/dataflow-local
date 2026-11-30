@@ -82,7 +82,7 @@ El servidor publica además recursos (documentación y hallazgos), prompts con r
   `<!-- tests:inicio -->
 | cobertura de pruebas | valor |
 | --- | --- |
-| lineas de `emulator/` | 91.3 % |
-| lineas cubiertas | 3689 de 4041 |
+| lineas de `emulator/` | 92.1 % |
+| lineas cubiertas | 3759 de 4081 |
 | modulos con menos cobertura | `__main__.py` (0.0 %), `__init__.py` (80.0 %), `setup.py` (85.3 %) |
 <!-- tests:fin -->

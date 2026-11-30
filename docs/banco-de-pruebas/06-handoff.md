@@ -8,8 +8,8 @@ Para quien siga: leer antes `CLAUDE.md` (reglas) y `01-hallazgos-api-qlik.md` (l
 
 | Comprobación | Comando | Resultado de la última corrida |
 |---|---|---|
-| Suite local | `python -m pytest -q` | **761 pasan, 1 omitida** (70 s) |
-| Cobertura publicada | `python scripts/test_coverage.py --check --min 90` | **91,3 % medido = 91,3 % en README** |
+| Suite local | `python -m pytest -q` | **782 pasan, 1 omitida** (65 s) |
+| Cobertura publicada | `python scripts/test_coverage.py --check --min 90` | **92,1 % medido = 92,1 % en README** |
 | Documentación espejo | `python scripts/docsync.py --check` | **2964/2964 páginas, 0 imágenes rotas** |
 | Cobertura de processors | `python scripts/processor_coverage.py` | 24 en catálogo, 157 casos, **20 con caso, 4 sin caso** |
 | MCP | `grep -c '"dfemu_' emulator/mcp.py` | **42 herramientas** |
@@ -41,7 +41,7 @@ Las cuatro sin caso son las que quedan de trabajo real: `map-fields`, `pivot`, `
   `subprocess` sin `check`, archivo sin cerrar, `zip` de largos distintos, nombres que pisan funciones
   del módulo), `mypy` y la suite; el CI corre los tres pasos (`requirements-dev.txt` fija las
   versiones). Medido: 189 hallazgos de ruff y 55 errores de tipo al empezar, cero en los tres
-  comandos; **761 pruebas y 91,3 % de cobertura** (era 582 y 82,7 %).
+  comandos; **782 pruebas y 92,1 % de cobertura** (era 582 y 82,7 %).
 - **Paquete publicable (`1.0.0`).** `pip install dfemu-1.0.0-py3-none-any.whl` deja el comando `dfemu`
   con el catálogo y `py.typed` dentro. La versión vive solo en `emulator/_version.py` (`pyproject.toml`
   la lee con `dynamic`); `scripts/changelog.py` saca las notas del `CHANGELOG.md` y
@@ -187,7 +187,7 @@ Hechos que cambiaron el diseño (no volver a tropezar):
 
 ```bash
 cd /c/Users/USUARIO_BISOLUTION1/code/dataflow-local
-python -m pytest -q                                    # debe seguir en 761/1
+python -m pytest -q                                    # debe seguir en 782/1
 python scripts/quality.py --fast                       # ruff + mypy
 python scripts/test_coverage.py --check --min 90        # README al dia y sin bajar del piso
 dfemu doctor                                           # o: python -m emulator.cli doctor

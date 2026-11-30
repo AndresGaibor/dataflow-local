@@ -9,7 +9,7 @@ pruebas que ya están medidas: se leen y se reutilizan.
 ```bash
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e .[dev]                             # deja el comando `dfemu` y el utillaje
-python -m pytest -q                               # 761 pruebas, 1 omitida, sin tenant ni red
+python -m pytest -q                               # 782 pruebas, 1 omitida, sin tenant ni red
 dfemu doctor                                     # dice que falta en tu maquina, sin imprimir secretos
 ```
 

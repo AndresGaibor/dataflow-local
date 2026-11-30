@@ -19,6 +19,7 @@ argumentos, para no filtrar credenciales ni datos.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -28,7 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from . import __version__
+from . import __version__, redact
 
 PROTOCOL = "2025-06-18"
 SERVER = {"name": "dfemu", "version": __version__}
@@ -366,21 +367,34 @@ class Tools:
             raise Failed(f"`{ref.name}` no tiene grafo legible")
         return ref, dump, graph
 
+    def _backup(self, nombre: str, dump: dict) -> str:
+        """Copia del flujo antes de escribir, en `out/backups/`: deshacer es leer ese archivo."""
+        out = self.root / "out" / "backups"
+        out.mkdir(parents=True, exist_ok=True)
+        seguro = re.sub(r"[^A-Za-z0-9_-]+", "_", nombre)
+        path = out / f"{seguro}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+        path.write_text(json.dumps(dump, ensure_ascii=False, indent=1), encoding="utf-8")
+        return path.relative_to(self.root).as_posix()
+
     def _push(self, ref: Any, dump: dict, graph: dict, nota: str = "") -> str:
         from .remote import Clone
 
+        copia = self._backup(ref.name, dump)
         res = self.remote(True).push_graph(Clone(ref.app_id, dump["dataflowId"], ref.name), graph)
         status = res.validity.get("status")
         codes = [v.get("code") for v in res.validity.get("nodesConstraintViolations") or []]
         line = f"{ref.name}: {status}" + (f" {codes}" if codes else "") + f" ({len(graph.get('nodes') or [])} nodos)"
-        return line + (f"\n{nota}" if nota else "")
+        return line + (f"\n{nota}" if nota else "") + f"\ncopia previa: {copia}"
 
     def flow_add_node(self, flow: str, type: str, after: str, config: dict | None = None, label: str = "",
                       feed: dict | None = None) -> str:
         from . import flowctl
 
         ref, dump, graph = self._graph_of(flow)
-        ctype = next((k for k, s in flowctl.PROCESSORS.items() if type in (k, s.get("palette"))), type)
+        ctype = next((k for k, s in flowctl.PROCESSORS.items() if type in (k, s.get("palette"))), None)
+        if ctype is None:  # el catalogo es lo medido: un tipo inventado solo gasta una llamada
+            conocidos = ", ".join(sorted(flowctl.PROCESSORS))
+            raise Failed(f"processor `{type}` desconocido; usa uno del catalogo: {conocidos}")
         nuevo = flowctl.add_node(graph, ctype, after, label or flowctl.PROCESSORS.get(ctype, {}).get("label", ctype),
                                  config or {}, feed or {})
         insertado = [n for n in nuevo["nodes"] if n["id"] not in {x["id"] for x in graph["nodes"]}]
@@ -404,6 +418,16 @@ class Tools:
             carpeta = str(salida["fileName"]).rsplit("/", 1)[0]
             salida["fileName"] = f"{carpeta}/{name}"
         nuevo = remoto.create(name)
+        try:
+            return self._flow_create_resto(remoto, nuevo, name, datasets, label, plantilla, flowctl)
+        except Exception:
+            # la app ya existe: si el resto falla no se queda un emu_ a medias en el espacio
+            with contextlib.suppress(Exception):  # el error que importa es el original
+                remoto.discard(nuevo.app_id)
+            raise
+
+    def _flow_create_resto(self, remoto: Any, nuevo: Any, name: str, datasets: str, label: str,
+                           plantilla: dict, flowctl: Any) -> str:
         vacio = remoto.pull(nuevo.app_id)
         grafo = (vacio.get("dataflow") or {}).get("graph") or {"nodes": [], "edges": []}
         nombres = [d.strip() for d in datasets.split(",") if d.strip()]
@@ -477,11 +501,18 @@ class Tools:
         return json.dumps(d, ensure_ascii=False, indent=1)
 
     # ----- Qlik script -----
+    MAX_SCRIPT = 40000  # un script mas largo no cabe en el contexto de un asistente
+
     def script_get(self, app: str) -> str:
         ref = self._flow(app)
-        return f"script de {ref.name}:\n\n" + str(self.bridge(False).script_get(ref.app_id))
+        texto = str(self.bridge(False).script_get(ref.app_id))
+        cabecera = f"script de {ref.name} ({len(texto.splitlines())} lineas):\n\n"
+        if len(texto) > self.MAX_SCRIPT:
+            return (cabecera + texto[:self.MAX_SCRIPT]
+                    + f"\n\n[truncado en {self.MAX_SCRIPT} caracteres; el resto esta en el tenant]")
+        return cabecera + texto
 
-    def script_set(self, app: str, script: str = "", path: str = "") -> str:
+    def script_set(self, app: str, script: str = "", path: str = "", force: bool = False) -> str:
         ref = self._flow(app)
         _emu_name(ref.name, "la app del script")
         if path:
@@ -490,8 +521,13 @@ class Tools:
             text = script
         else:
             raise Failed("pasa `script` con el texto o `path` con el archivo .qvs")
+        errores = self.bridge(False).script_validate(text)  # escribir sin validar deja la app rota
+        if errores and not force:
+            detalle = "; ".join(str(e.get("qErrorString") or e) for e in errores)[:300]
+            raise Failed(f"{ref.name}: el script no valida ({detalle}); corrigelo o repite con force=true")
         self.bridge(True).script_set(ref.app_id, text)
-        return f"{ref.name}: script subido ({len(text.splitlines())} lineas)"
+        aviso = f" ({len(errores)} aviso(s) de validacion, forzado)" if errores else ""
+        return f"{ref.name}: script subido ({len(text.splitlines())} lineas){aviso}"
 
     def script_validate(self, script: str = "", path: str = "") -> str:
         if path:
@@ -680,8 +716,12 @@ REGISTRY: dict[str, tuple[str, str, dict, str]] = {
         {"automation": _S, "enabled": _B}, ["automation"]), "automation_set_enabled"),
     "dfemu_automation_runs": ("read", "Ejecuciones de una automatizacion.", _schema(
         {"automation": _S}, ["automation"]), "automation_runs"),
-    "dfemu_automation_run": ("execute", "Ejecuta una automatizacion emu_ (exige confirm).", _schema(
-        {"automation": _S, "context": _S, "confirm": _B}, ["automation"]), "automation_run"),
+    "dfemu_automation_run": ("execute",
+                             ("Ejecuta una automatizacion emu_ (exige confirm). Con wait=false devuelve el id al "
+                              "instante; con wait=true sigue el estado hasta el final o hasta `timeout`."),
+                             _schema({"automation": _S, "context": _S, "wait": _B,
+                                      "timeout": {"type": "number", "default": 300}, "confirm": _B},
+                                     ["automation"]), "automation_run"),
     "dfemu_battery_run": ("execute", "Mide un caso de la bateria contra el tenant (exige confirm).", _schema(
         {"case": _S, "confirm": _B}, ["case"]), "battery_run"),
     # ----- edicion de grafos (API) -----
@@ -715,8 +755,10 @@ REGISTRY: dict[str, tuple[str, str, dict, str]] = {
                                    _schema({"component": _S}, ["component"]), "processor_definition"),
     # ----- Qlik script -----
     "dfemu_script_get": ("read", "Script de Qlik actual de una app emu_.", _schema({"app": _S}, ["app"]), "script_get"),
-    "dfemu_script_set": ("write", "Sube un script de Qlik a una app emu_ (texto o archivo).", _schema(
-        {"app": _S, "script": _S, "path": _S}, ["app"]), "script_set"),
+    "dfemu_script_set": ("write",
+                         ("Sube un script de Qlik a una app emu_. Valida antes de escribir: si el servidor da errores "
+                          "no sube nada, salvo `force=true`."),
+                         _schema({"app": _S, "script": _S, "path": _S, "force": _B}, ["app"]), "script_set"),
     "dfemu_script_validate": ("read", "Pide al servidor que valide un script (no escribe).", _schema(
         {"script": _S, "path": _S}), "script_validate"),
     # ----- automatizaciones -----
@@ -810,7 +852,7 @@ class Server:
             return _text(out)
         except (Denied, Failed, TypeError, ValueError) as e:
             self.audit(name, risk, False, int((time.monotonic() - started) * 1000))
-            return {"content": [{"type": "text", "text": f"error: {e}"}], "isError": True}
+            return {"content": [{"type": "text", "text": f"error: {redact.texto(e)}"}], "isError": True}
         except Exception as e:  # noqa: BLE001 - el cliente ve el fallo, no la traza
             from .bridge import DryRun
 
@@ -818,7 +860,9 @@ class Server:
                 self.audit(name, risk, True, int((time.monotonic() - started) * 1000))
                 return _text(f"simulado: {e.method} {e.path} (activa las escrituras con DFEMU_MCP_APPLY=1)")
             self.audit(name, risk, False, int((time.monotonic() - started) * 1000))
-            return {"content": [{"type": "text", "text": f"error: {type(e).__name__}: {e}"}], "isError": True}
+            detalle = redact.texto(e)
+            return {"content": [{"type": "text", "text": f"error: {type(e).__name__}: {detalle}"}],
+                    "isError": True}
 
     def list_tools(self) -> list[dict]:
         return [{"name": n, "description": d, "inputSchema": s} for n, (_r, d, s, _m) in REGISTRY.items()]

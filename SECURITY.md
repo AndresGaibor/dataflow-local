@@ -14,9 +14,9 @@ secretos. Este documento dice qué se garantiza, qué no, y cómo reportar un fa
 - **Los secretos no se tocan.** La API key se pide con `getpass` y se guarda solo en el contexto de
   la CLI de Qlik (`~/.qlik`), nunca en el repositorio. No hay variables con la clave ni logs que la
   impriman; `-v/--verbose` de la CLI está prohibido en este proyecto porque la muestra.
-- **El host del tenant no se publica.** `dfemu doctor` y los informes filtran URL y hosts
-  (`doctor._sin_host`), y la auditoría del MCP guarda herramienta, riesgo y resultado, nunca los
-  argumentos.
+- **El host del tenant no se publica.** `dfemu doctor`, los informes y **los errores del MCP** pasan
+  por el mismo filtro (`emulator/redact.py`: URL, host, JWT y cadenas con pinta de clave), y la
+  auditoría del MCP guarda herramienta, riesgo y resultado, nunca los argumentos.
 - **Lecturas reintentables, escrituras no.** Un 429/5xx en un `GET` se reintenta con espera
   exponencial; un `POST`/`PUT`/`DELETE` con error **no** se repite nunca, para no duplicar efectos.
 

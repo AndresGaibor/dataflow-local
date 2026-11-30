@@ -37,6 +37,19 @@ Primera versión pensada para instalarse y usarse fuera del repositorio.
 
 ### Corregido
 
+- **El MCP no publica secretos.** Los errores que devuelve al asistente pasan por
+  `emulator/redact.py`: sin host del tenant, sin URL y sin claves (antes viajaba el `stderr` de la
+  CLI de Qlik tal cual).
+- **El MCP guarda copia antes de escribir un grafo** en `out/backups/` y la nombra en la respuesta
+  (`dfemu_flow_set_node` y compañía podían dejar un flujo roto sin vuelta atrás).
+- **`dfemu_script_set` valida el script antes de subirlo**: si el servidor da errores no escribe
+  nada, salvo `force: true`. `dfemu_script_get` corta a 40 000 caracteres.
+- **Un processor fuera del catálogo se rechaza en el MCP** antes de llamar al tenant, y
+  `dfemu_flow_create` borra la app si falla a mitad en vez de dejar un `emu_` a medias.
+- **`dfemu validate` avisa cuando el patrón no existe** (antes salía 0 sin decir nada) y
+  `dfemu reload NOMBRE` ya no manda el nombre al tenant como si fuera un id de app.
+- `dfemu flow show` acepta el id de app que promete su `--help`; un `.dfw` que no es un objeto se
+  rechaza con el nombre del archivo.
 - `dfemu_script_set --path` fallaba con `TypeError` en Python 3.11 y 3.12
   (`Path.read_text(newline=...)` solo existe desde 3.13).
 - Un processor sin entrada conectada generaba SQL con un `None` dentro; ahora falla con
@@ -46,6 +59,6 @@ Primera versión pensada para instalarse y usarse fuera del repositorio.
 
 ### Notas
 
-- 602 pruebas, 85,9 % de cobertura de `emulator/`, `mypy` sin avisos y todo `emulator/` con
-  `disallow_untyped_defs`.
+- 782 pruebas, 92,1 % de cobertura de `emulator/` (piso de 90 % en el CI), `mypy` sin avisos con
+  `warn_return_any` y todo `emulator/*` con `disallow_untyped_defs`.
 - Los `.dfw` de `samples/` son ejemplos desidentificados: no se suben a un tenant.

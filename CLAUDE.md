@@ -24,6 +24,12 @@ Banco de pruebas para los Data Flows de Qlik Cloud (emulador, comparador, traduc
 - La salida de texto del CLI va por `emulator/console.py` (`utf8_stdout()`), no por `sys.stdout.reconfigure` repartido por los módulos.
 - **JSON que entra** (un `.dfw`, un volcado del navegador, la respuesta de la CLI) se lee con `emulator/jsonio.py`: comprueba la forma en el borde y devuelve ya tipado. `json.load` suelto devuelve `Any` y el error aparece tres funciones después.
 - `warn_return_any` está activo: si una función promete `str`, no puede devolver `Any`. `disallow_untyped_defs` cubre todo `emulator/*` (`module = ["emulator.*"]`), así que un módulo nuevo queda exigido sin tocar la configuración.
+- Todo mensaje que pueda traer el host, una URL o una clave pasa por `emulator/redact.py`
+  (`redact.texto`), tanto en el CLI como en las respuestas del MCP: el `stderr` de la CLI de Qlik
+  los trae y un error no es motivo para publicar el tenant.
+- Una herramienta del MCP que escriba un grafo **guarda copia en `out/backups/` antes del `PUT`**
+  (`Tools._backup`) y, si crea una app, la borra cuando falla el resto. `dfemu_script_set` valida
+  con el servidor antes de subir: escribir sin validar deja la app rota.
 - `python -m emulator` es el mismo CLI que `dfemu` (en Windows sin PATH es la vía corta). Los errores de entrada salen como `error: ...` con código 2 desde `cli.main`, no como traza.
 - Reglas nuevas de `ruff` se añaden solo si hay código que las cumple; si algo no se puede cumplir (un `except` que debe ser ciego), se justifica con `# noqa: <regla> - motivo`.
 - Para dudas de API de una librería (mypy, ruff, DuckDB, Playwright) se consulta la documentación con el MCP `context7` (`claude mcp list`), en vez de improvisar la configuración.
@@ -33,7 +39,7 @@ Banco de pruebas para los Data Flows de Qlik Cloud (emulador, comparador, traduc
 - **La versión vive en un solo sitio**: `emulator/_version.py`. `pyproject.toml` la lee (`dynamic = ["version"]`), `mcp.SERVER` la publica y `tests/test_release.py` comprueba que no se duplique. Al subir de versión, tocar ese archivo y añadir la sección en `CHANGELOG.md` (`scripts/changelog.py` la extrae para las notas del release).
 - `dfemu doctor` es el diagnóstico de campo (Python, paquete, CLI, contexto, espacio, corpus, escritura; `--online` añade una lectura del tenant). Cuando alguien reporta un fallo, pedir esa salida antes de tocar código: nunca imprime el host ni la clave (`doctor._sin_host`).
 - Una etiqueta `v*` dispara `.github/workflows/release.yml`: comprueba que la etiqueta coincide con `_version.py`, construye, prueba el wheel en un entorno limpio y crea el release con las notas. **Crear la etiqueta requiere que el usuario lo pida**, igual que un `push`.
-- `python scripts/test_coverage.py --check --min 90` es la puerta de cobertura (91,3 % medido); el CI la corre en cada push, junto con `ruff` y `mypy`.
+- `python scripts/test_coverage.py --check --min 90` es la puerta de cobertura (92,1 % medido); el CI la corre en cada push, junto con `ruff` y `mypy`.
 - El paquete no tiene dependencias de ejecución salvo DuckDB; el utillaje (ruff, mypy) va en el extra `dev` y en `requirements-dev.txt`. Dependabot (`dependabot.yml`) los mantiene al día semanalmente.
 - Instalarlo fuera del repo (`pip install dfemu-X-py3-none-any.whl`) debe seguir funcionando: el wheel lleva `processors.json` y `py.typed` (lo verifica el job `wheel`). Lo que se documenta para el usuario final está en `docs/OPERACION.md` y `SECURITY.md`.
 
