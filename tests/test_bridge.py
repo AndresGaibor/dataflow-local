@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
@@ -307,7 +308,7 @@ def test_reload_cancel_allowed_only_for_emu_app(tmp_path):
 
 def test_script_set_writes_crlf_bytes_unchanged(tmp_path):
     class BytesRunner(FakeRunner):
-        seen = []
+        seen: ClassVar[list[bytes]] = []
 
         def __call__(self, args):
             if args[:3] == ["app", "script", "set"]:
@@ -476,3 +477,64 @@ def test_context_env_is_not_added_to_context_commands(monkeypatch):
     monkeypatch.setenv("DFEMU_QLIK_CONTEXT", "otro")
     B.qlik_runner(["context", "create", "nuevo", "--server", "https://x"])
     assert seen[-1][:3] == ["qlik", "context", "create"]  # `setup` gestiona contextos: el prefijo los desviaria
+
+
+# ----- reintentos: solo lecturas, solo fallos transitorios -----------------------------------
+
+def test_una_lectura_transitoria_se_reintenta(monkeypatch):
+    monkeypatch.setenv("DFEMU_RETRIES", "2")
+    monkeypatch.setenv("DFEMU_RETRY_BACKOFF", "0")
+    llamadas = []
+
+    def runner(args):
+        llamadas.append(args)
+        if len(llamadas) == 1:
+            return 1, "", "503 Service Unavailable"
+        return 0, '{"ok": true}', ""
+
+    assert Bridge(runner=runner).get("v1/items") == {"ok": True}
+    assert len(llamadas) == 2
+
+
+def test_una_lectura_no_transitoria_no_se_reintenta(monkeypatch):
+    monkeypatch.setenv("DFEMU_RETRIES", "3")
+    monkeypatch.setenv("DFEMU_RETRY_BACKOFF", "0")
+    llamadas = []
+
+    def runner(args):
+        llamadas.append(args)
+        return 1, "", "403 Forbidden"
+
+    with pytest.raises(BridgeError):
+        Bridge(runner=runner).get("v1/items")
+    assert len(llamadas) == 1
+
+
+def test_una_escritura_no_se_reintenta_aunque_el_fallo_sea_transitorio(monkeypatch):
+    monkeypatch.setenv("DFEMU_RETRIES", "3")
+    monkeypatch.setenv("DFEMU_RETRY_BACKOFF", "0")
+    llamadas = []
+
+    def runner(args):
+        llamadas.append(args)
+        return 1, "", "503 Service Unavailable"
+
+    b = Bridge(runner=runner, apply=True)
+    with pytest.raises(BridgeError):
+        b._raw("POST", "v1/apps", body={"attributes": {"name": "emu_x", "spaceId": SB}})
+    assert len(llamadas) == 1, "nunca se reintenta una escritura: podria duplicarla"
+
+
+def test_los_reintentos_se_leen_del_entorno(monkeypatch):
+    monkeypatch.setenv("DFEMU_RETRIES", "0")
+    assert B.retries() == 0
+    monkeypatch.setenv("DFEMU_RETRIES", "basura")
+    assert B.retries() == 2
+    monkeypatch.setenv("DFEMU_RETRY_BACKOFF", "-1")
+    assert B.backoff_s() == 0.0
+
+
+def test_solo_se_reintenta_lo_que_parece_transitorio():
+    assert B.transient(BridgeError("x", 503, ""))
+    assert B.transient(BridgeError("x", 1, "RELOADS-010: intente de nuevo"))
+    assert not B.transient(BridgeError("x", 1, "VALUE_MISSING_ON_REQUIRED_FIELD"))

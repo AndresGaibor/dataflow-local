@@ -131,7 +131,7 @@ def _strftime(literal: str) -> str | None:
 KNOWN_FUNCTIONS |= {name.upper() for name in _FUNCS}
 
 
-def _call(e: str):
+def _call(e: str) -> tuple[str, str] | None:
     """(nombre, argumentos) si `e` es una sola llamada `Nombre(...)`, si no None."""
     m = re.fullmatch(r"([A-Za-z_]+)\s*\((.*)\)", e, re.DOTALL)
     if not m:
@@ -150,7 +150,7 @@ _BINARY = [({"OR": "OR"}), ({"AND": "AND"}), ({"<>": "<>", "<=": "<=", ">=": ">=
            ({"&": "&"}), ({"+": "+", "-": "-"}), ({"*": "*", "/": "/"})]
 
 
-def _split_top_op(e: str, ops) -> tuple[str, str, str] | None:
+def _split_top_op(e: str, ops: dict[str, str]) -> tuple[str, str, str] | None:
     """(izquierda, operador, derecha) por el ULTIMO operador de `ops` fuera de parentesis, corchetes y comillas
     (asociatividad por la izquierda); None si no hay. `+` y `-` unarios no cuentan como operador."""
     depth, quote, hit, i = 0, "", None, 0
@@ -219,15 +219,16 @@ def _expr_sql(e: str) -> str | None:
             return f"COUNT(DISTINCT {inner})" if inner else None
         if name == "null" and not args.strip():
             return "NULL"  # NULL() de Qlik
-        a = [_expr_sql(x) for x in _split_top(args)]
-        if not a or None in a:
+        parciales = [_expr_sql(x) for x in _split_top(args)]
+        if not parciales or any(p is None for p in parciales):
             return None
-        if name == "if" and len(a) == 3:
-            return f"(CASE WHEN {a[0]} THEN {a[1]} ELSE {a[2]} END)"
+        args_sql = [p for p in parciales if p is not None]
+        if name == "if" and len(args_sql) == 3:
+            return f"(CASE WHEN {args_sql[0]} THEN {args_sql[1]} ELSE {args_sql[2]} END)"
         if name == "coalesce":
-            return f"coalesce({', '.join(a)})"
-        if name == "pick" and len(a) >= 2:  # pick(n, e1, ..., eN): n-esima expresion
-            n, values = a[0], a[1:]
+            return f"coalesce({', '.join(args_sql)})"
+        if name == "pick" and len(args_sql) >= 2:  # pick(n, e1, ..., eN): n-esima expresion
+            n, values = args_sql[0], args_sql[1:]
             cases = " ".join(f"WHEN {n} = {i} THEN {v}" for i, v in enumerate(values[:-1], 1))
             return f"(CASE {cases} ELSE {values[-1]} END)"
         if name in ("date", "timestamp"):  # Date()/Timestamp() con el formato de Qlik
@@ -239,31 +240,31 @@ def _expr_sql(e: str) -> str | None:
                 inner = _expr_sql(mf.group(1))
                 if inner is None:
                     return None
-                a[0], auto = inner, True  # Qlik reconoce el formato del texto (medido)
+                args_sql[0], auto = inner, True  # Qlik reconoce el formato del texto (medido)
             cast = "DATE" if name == "date" else "TIMESTAMP"
-            value = a[0]
+            value = args_sql[0]
             if auto:  # mismos formatos que runner._AUTO_DATES, medidos contra el tenant
                 from .runner import _AUTO_DATES
 
-                value = "coalesce(" + ", ".join(f"CAST(try_strptime({a[0]}, '{f}') AS {cast})" for f in _AUTO_DATES) + ")"
+                value = "coalesce(" + ", ".join(f"CAST(try_strptime({args_sql[0]}, '{f}') AS {cast})" for f in _AUTO_DATES) + ")"
             else:
-                value = f"CAST({a[0]} AS {cast})"
+                value = f"CAST({args_sql[0]} AS {cast})"
             default = "'%Y-%m-%d'" if name == "date" else "'%Y-%m-%d %H:%M:%S'"
-            if len(a) == 1:
+            if len(args_sql) == 1:
                 return f"strftime({value}, {default})"
-            fmt = _strftime(a[1]) if len(a) == 2 else None
+            fmt = _strftime(args_sql[1]) if len(args_sql) == 2 else None
             return f"strftime({value}, {fmt})" if fmt else None
-        if name in ("matchregexi", "matchregex") and len(a) == 2:  # el sufijo i = sin distinguir mayusculas
+        if name in ("matchregexi", "matchregex") and len(args_sql) == 2:  # el sufijo i = sin distinguir mayusculas
             flag = ", 'i'" if name == "matchregexi" else ""
-            return f"regexp_matches(CAST({a[0]} AS VARCHAR), {a[1]}{flag})"
+            return f"regexp_matches(CAST({args_sql[0]} AS VARCHAR), {args_sql[1]}{flag})"
         t = _FUNCS.get(name)
-        return t.format(*a) if t and len(a) == 1 else None
+        return t.format(*args_sql) if t and len(args_sql) == 1 else None
     if re.search(r"\b(?!AND\b|OR\b|NOT\b)[A-Za-z_]+\s*\(", e, re.IGNORECASE):
         return None  # llamada que no conocemos: no se deja pasar como SQL crudo
     return _where(e)
 
 
-def _item(item: str):
+def _item(item: str) -> tuple[str, bool, str | None] | None:
     """Campo de un LOAD -> (sql, es_agregado, campo_origen | None); None si no se traduce."""
     s = item.strip()
     if s == "*":
@@ -351,10 +352,11 @@ def _load(m: re.Match, cur: dict, data_dir: str, reasons: list[str]) -> str | No
         if name is None:
             reasons.append(f"origen no soportado (solo .csv): {mx.group(1)}")
             return None
-        source = _reader(os.path.join(data_dir, name))
-        if source is None:
+        lector = _reader(os.path.join(data_dir, name))
+        if lector is None:
             reasons.append(f"no se pudo leer el CSV: {name}")
             return None
+        source = lector
     rest = body[mx.end():].strip()
     group = None
     if mg := re.search(r"\bGROUP\s+BY\b(.*)$", rest, re.IGNORECASE | re.DOTALL):
@@ -397,8 +399,8 @@ def translate(text: str, data_dir: str) -> tuple[str | None, list[str]]:
     stored: list[str] = []
     reasons: list[str] = []
     last = ""
-    for st in split_statements(text):
-        st = re.sub(r"(?m)^\s*//.*$", "", st).strip()
+    for bruto in split_statements(text):
+        st = re.sub(r"(?m)^\s*//.*$", "", bruto).strip()
         mh = re.match(r"[A-Za-z_]+", st)
         head = mh.group(0).upper() if mh else ""
         if head == "THROW":
@@ -449,7 +451,7 @@ def translate(text: str, data_dir: str) -> tuple[str | None, list[str]]:
     return f"{_with(ctes)}SELECT * FROM {_ident(cur[next(iter(dests))])}", []
 
 
-def run(sql: str):
+def run(sql: str) -> tuple[list[tuple], list[str]]:
     con = duckdb.connect()
     try:
         return con.execute(sql).fetchall(), [d[0] for d in con.execute(f"DESCRIBE ({sql})").fetchall()]

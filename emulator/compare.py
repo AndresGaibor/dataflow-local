@@ -3,6 +3,7 @@
 TableFp = {"rows": int, "columns": {col: {"count": int, "distinct": int, "sum": float | None}}}
 """
 import os
+from collections.abc import Collection
 
 import duckdb
 
@@ -38,12 +39,12 @@ def local_fingerprint(dest: str, head: int = 0) -> dict:
                               f"LIMIT {int(head)})").fetchone()
         finally:
             con.close()
-        for c, h in zip(cols, row):
+        for c, h in zip(cols, row or (), strict=False):  # `fetchone` de un agregado sin GROUP BY: una fila
             fp["columns"][c]["head"] = h or ""
     return fp
 
 
-def fingerprint_of(src: str, con=None) -> dict:
+def fingerprint_of(src: str, con: duckdb.DuckDBPyConnection | None = None) -> dict:
     """Huella de una relacion SQL (vista o lectura de archivo), medida como la ve el oraculo del tenant: este vuelve a
     cargar el archivo escrito (oracle._READBACK), y en Qlik un archivo no tiene NULL; todo NULL del emulador (join sin
     pareja, conversion fallida, celda vacia) es una celda vacia que cuenta como valor."""
@@ -57,10 +58,12 @@ def fingerprint_of(src: str, con=None) -> dict:
             # como Qlik al cargar el archivo escrito: no hay NULL, una celda vacia es un valor ('') que cuenta y es distinto
             exprs += ["count(*)", f"count(DISTINCT {c}) + CASE WHEN count(*) > count({c}) THEN 1 ELSE 0 END",
                       f"sum(CAST({c} AS DOUBLE))" if typ.split("(")[0] in NUMERIC else "NULL"]
-        row = con.execute(f"SELECT {', '.join(exprs)} FROM {src}").fetchone()
+        row = con.execute(f"SELECT {', '.join(exprs)} FROM {src}").fetchone()  # un agregado sin GROUP BY: una fila
     finally:
         if own:
             con.close()
+    if row is None:  # no deberia: el agregado sin GROUP BY devuelve una fila
+        return {"rows": 0, "columns": {}}
     columns = {}
     for i, (name, _, *_) in enumerate(desc):
         count, distinct, total = row[1 + 3 * i: 4 + 3 * i]
@@ -77,13 +80,15 @@ def local_fingerprints(dests: list[str], head: int = 0) -> dict[str, dict]:
     return {stem_of(d): local_fingerprint(d, head) for d in dests}
 
 
-def _close(a, b, rel_tol: float) -> bool:
+def _close(a: float | None, b: float | None, rel_tol: float) -> bool:
+    # las sumas de una columna pueden venir a None (columna no numerica o sin valores)
     if a is None or b is None:
         return a is None and b is None
     return abs(a - b) <= rel_tol * max(abs(a), abs(b), 1.0)
 
 
-def compare(local: dict[str, dict], remote: dict[str, dict], rel_tol: float = 1e-9, skip_head=frozenset()) -> list[str]:
+def compare(local: dict[str, dict], remote: dict[str, dict], rel_tol: float = 1e-9,
+            skip_head: Collection[str] = frozenset()) -> list[str]:
     msgs = [f"tabla '{t}' solo en el emulador" for t in local.keys() - remote.keys()]
     msgs += [f"tabla '{t}' solo en el tenant" for t in remote.keys() - local.keys()]
     for t in sorted(local.keys() & remote.keys()):

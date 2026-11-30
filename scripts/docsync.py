@@ -23,6 +23,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from typing import Any, cast
 
 INDEX = "https://help.qlik.com/sitemap.xml"
 UA = "dfemu-docsync/0.1 (+https://github.com/AndresGaibor/dataflow-local)"
@@ -37,7 +39,7 @@ def _get(url: str, timeout: int = 60, retries: int = 3, backoff: float = 2.0) ->
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read()
+                return cast(bytes, r.read())
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as e:  # reintenta
             last = e
             if isinstance(e, urllib.error.HTTPError) and e.code in (404, 403):
@@ -173,7 +175,7 @@ def convert(html: str, url: str) -> str:
 
     def meta(name: str) -> str:
         tag = soup.find("meta", attrs={"name": name})
-        return (tag.get("content") or "").strip() if tag else ""
+        return str(tag.get("content") or "").strip() if tag else ""
 
     bc = soup.select_one(".breadcrumb")
     breadcrumbs = [a.get_text(" ", strip=True) for a in bc.select("a") if a.get_text(strip=True)] if bc else []
@@ -209,10 +211,13 @@ def _sha(text: str) -> str:
 
 def _read_manifest(root: str) -> dict:
     path = os.path.join(root, "docs", "manifest.json")
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    return {"pages": {}, "images": {}}
+    if not os.path.exists(path):
+        return {"pages": {}, "images": {}}
+    with open(path, encoding="utf-8") as f:
+        datos = json.load(f)
+    if not isinstance(datos, dict):
+        raise SystemExit(f"{path}: se esperaba un objeto JSON")
+    return datos
 
 
 def _write_manifest(root: str, state: dict) -> None:
@@ -230,14 +235,15 @@ def images_of(md: str) -> list[str]:
     return [m for m in re.findall(r"\]\(([^)\s]+)\)", md) if "_images/" in m]
 
 
-def sync(urls: list[str], root: str, fetch=_get, workers: int = 4, progress=None, skip_known: bool = False) -> dict:
+def sync(urls: list[str], root: str, fetch: Callable[[str], bytes] = _get, workers: int = 4, progress=None,
+         skip_known: bool = False) -> dict[str, Any]:
     """Descarga `urls` a `root/docs` y devuelve el informe de lo hecho.
 
     Con `skip_known` no se vuelve a bajar lo que ya esta en el manifiesto y en disco;
     sirve para completar imagenes o anadir paginas nuevas sin repetir el corpus.
     """
     state = _read_manifest(root)
-    report = {"written": 0, "unchanged": 0, "images": 0, "failed": {}}
+    report: dict[str, Any] = {"written": 0, "unchanged": 0, "images": 0, "failed": {}}
     pending_images: dict[str, str] = {}
 
     def one(url: str):
@@ -247,7 +253,7 @@ def sync(urls: list[str], root: str, fetch=_get, workers: int = 4, progress=None
                 return url, f.read(), "skip"  # ya esta: solo se miran sus imagenes
         try:
             return url, convert(fetch(url).decode("utf-8", "replace"), url), None
-        except Exception as e:  # red o HTML raro: se informa y se sigue
+        except Exception as e:  # noqa: BLE001 - red o HTML raro: se informa y se sigue
             return url, None, str(e)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
@@ -281,7 +287,7 @@ def sync(urls: list[str], root: str, fetch=_get, workers: int = 4, progress=None
     def one_image(target: str):
         try:
             return target, fetch(image_url(target)), None
-        except Exception as e:  # una imagen que falla no tumba el espejo
+        except Exception as e:  # noqa: BLE001 - una imagen que falla no tumba el espejo
             return target, None, str(e)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
@@ -292,8 +298,8 @@ def sync(urls: list[str], root: str, fetch=_get, workers: int = 4, progress=None
                 continue
             path = os.path.join(root, "docs", target)
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-            with open(path, "wb") as f:
-                f.write(data)
+            with open(path, "wb") as fh:
+                fh.write(data)
             state["images"][url] = {"path": target.replace(os.sep, "/"), "sha256": hashlib.sha256(data).hexdigest()}
             report["images"] += 1
 
@@ -394,10 +400,10 @@ def main(argv=None) -> int:
         print(f"{len(urls) - len(result['missing'])}/{len(urls)} paginas; {len(result['broken_images'])} imagenes rotas")
         return 1 if (result["missing"] or result["broken_images"]) else 0
 
-    fetch = _get
-    if a.no_images:
-        fetch = lambda u: b"" if "/_images/" in u else _get(u)
-    report = sync(urls, a.out, fetch=fetch, workers=a.workers, skip_known=a.skip_known,
+    def traer(u: str) -> bytes:
+        """Sin imagenes: no se bajan los enlaces `_images/` (se dejan como estan en el markdown)."""
+        return b"" if a.no_images and "/_images/" in u else _get(u)
+    report = sync(urls, a.out, fetch=traer, workers=a.workers, skip_known=a.skip_known,
                   progress=lambda n, total, u: print(f"[{n}/{total}] {u}", flush=True))
     if a.prune:
         for gone in prune(urls, a.out):

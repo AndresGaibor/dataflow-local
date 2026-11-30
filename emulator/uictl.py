@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from . import flowctl
+from .console import utf8
 
 # Utilidades dentro de la pagina. `ref` de un nodo: prefijo de su id o su etiqueta exacta.
 _PRE = r"""
@@ -159,7 +160,7 @@ _JS = {
   await tab(A.tab || 'Procesadores');
   const t = A.edge ? await edgeMid(A.edge) : {x: A.x, y: A.y};
   const res = await page.evaluate(o => {
-    const row = [...document.querySelectorAll('[role=tabpanel] *')].find(x => x.children.length === 0 && x.offsetParent !== null && (x.textContent || '').replace(/[​\s]/g, '') === o.name.replace(/\s/g, ''));
+    const row = [...document.querySelectorAll('[role=tabpanel] *')].find(x => x.children.length === 0 && x.offsetParent !== null && (x.textContent || '').replace(/[\u200b\s]/g, '') === o.name.replace(/\s/g, ''));
     if (!row) return 'no hay "' + o.name + '" en la paleta';
     let src = row; while (src && src.getAttribute('draggable') !== 'true') src = src.parentElement;
     const pane = document.querySelector('.react-flow__pane');
@@ -179,7 +180,7 @@ _JS = {
   await tab(A.tab || 'Fuentes');
   const started = await page.evaluate(o => {
     const n = o.name;
-    const row = [...document.querySelectorAll('[role=tabpanel] *')].find(x => x.children.length === 0 && x.offsetParent !== null && (x.textContent || '').replace(/[​\s]/g, '') === n.replace(/\s/g, ''));
+    const row = [...document.querySelectorAll('[role=tabpanel] *')].find(x => x.children.length === 0 && x.offsetParent !== null && (x.textContent || '').replace(/[\u200b\s]/g, '') === n.replace(/\s/g, ''));
     if (!row) return 'no hay "' + n + '" en la paleta';
     let src = row; while (src && src.getAttribute('draggable') !== 'true') src = src.parentElement;
     const pane = document.querySelector('.react-flow__pane');
@@ -237,7 +238,7 @@ _JS = {
 }
 
 
-def run_js(action: str, **args) -> str:
+def run_js(action: str, **args: object) -> object:
     body = _JS[action].replace("A_N", str(args.get("n", 5)))
     code = "async page => {" + _PRE.replace("ARGS", json.dumps(args)) + body + "\n}"
     fd, tmp = tempfile.mkstemp(suffix=".js")
@@ -245,7 +246,8 @@ def run_js(action: str, **args) -> str:
         f.write(code)
     try:
         p = subprocess.run(["playwright-cli", f"-s={flowctl.SESSION}", "--raw", "run-code", f"--filename={tmp}"], capture_output=True,
-                           text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120, shell=os.name == "nt")
+                           text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120, shell=os.name == "nt",
+                           check=False)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise flowctl.FlowError(f"playwright-cli no responde: {e}") from e
     finally:
@@ -259,27 +261,33 @@ def run_js(action: str, **args) -> str:
         return out
 
 
+def _texto(valor: object) -> str:
+    """Lo que devuelve el JS se imprime: el texto tal cual y lo demas como JSON."""
+    return valor if isinstance(valor, str) else json.dumps(valor, ensure_ascii=False)
+
+
 def handle_id(flow: str, node: str, side: str, kind: str, which: int = 0) -> str:
     """Id de un puerto del nodo, leido por API (solo lectura): side incoming|outgoing, kind DEFAULT|REJECT|LOOKUP|OPTIONAL..."""
     g = flowctl.resolve(flow)["graph"]
     hs = [h["id"] for h in flowctl.find_node(g, node)["handles"].get(side, []) if h["type"] == kind]
     if len(hs) <= which:
         raise flowctl.FlowError(f"'{node}' no tiene puerto {side} {kind}")
-    return hs[which]
+    return str(hs[which])
 
 
-def run(a) -> str:
+def run(a: argparse.Namespace) -> str:
     act = a.action
     if act == "connect":  # ids de puerto por API; el arrastre es en la interfaz
-        return run_js("connect", src=handle_id(a.flow, a.src, "outgoing", a.out), dst=handle_id(a.flow, a.dst, "incoming", a.to, a.nth))
+        return _texto(run_js("connect", src=handle_id(a.flow, a.src, "outgoing", a.out),
+                             dst=handle_id(a.flow, a.dst, "incoming", a.to, a.nth)))
     if act in ("state", "panel"):
-        return run_js(act)
+        return _texto(run_js(act))
     if act == "unlink":
-        return run_js("unlink", src=a.src, dst=a.dst)
+        return _texto(run_js("unlink", src=a.src, dst=a.dst))
     if act in ("select", "rm"):
-        return run_js(act, node=a.node)
+        return _texto(run_js(act, node=a.node))
     if act == "preview":
-        return run_js("preview", node=a.node, n=a.rows)
+        return _texto(run_js("preview", node=a.node, n=a.rows))
     if act in ("fill", "click", "steps"):
         if act == "steps":
             if isinstance(a.steps, list):
@@ -294,13 +302,15 @@ def run(a) -> str:
         else:
             pasos = [{"accion": "click", "text": a.text, "ms": a.wait}]
         if getattr(a, "node", None):  # el panel del nodo hay que abrirlo en la misma sesion de pagina
-            pasos = [{"accion": "abrir", "node": a.node}] + pasos
+            pasos = [{"accion": "abrir", "node": a.node}, *pasos]
         informe = run_js("steps", steps=pasos)
         if isinstance(informe, str):
             try:
                 informe = json.loads(informe)
             except ValueError:
-                return informe
+                return _texto(informe)
+        if not isinstance(informe, list):  # una receta siempre devuelve un paso por linea
+            raise flowctl.FlowError(f"respuesta de los pasos no reconocida: {informe!r}")
         lineas = [f"{x.get('accion')} {x.get('label') or x.get('testid') or x.get('text') or x.get('node') or ''}"
                   f" = {x.get('valor') if x.get('valor') is not None else ''}".rstrip() + ("" if x.get("ok") else "   <- sin efecto")
                   for x in informe]
@@ -308,37 +318,37 @@ def run(a) -> str:
             raise flowctl.FlowError("pasos sin efecto:\n" + "\n".join(lineas))
         return "\n".join(lineas)
     if act == "options":
-        return run_js("options", label=a.label)
+        return _texto(run_js("options", label=a.label))
     if act in ("apply", "cancel"):
         if act == "cancel":
-            return run_js("button", name="Cancelar")
+            return _texto(run_js("button", name="Cancelar"))
         # el boton se llama de una forma u otra segun el nodo: "Aplicar" o "Ejecutar y aplicar"
         for nombre in ("Aplicar", "Ejecutar y aplicar"):
             try:
-                return run_js("button", name=nombre)
+                return _texto(run_js("button", name=nombre))
             except flowctl.FlowError as e:
                 ultimo = e
         raise ultimo
     if act == "rename":
-        return run_js("rename", node=a.node, text=a.text)
+        return _texto(run_js("rename", node=a.node, text=a.text))
     if act == "move":
-        return run_js("move", node=a.node, dx=a.dx, dy=a.dy)
+        return _texto(run_js("move", node=a.node, dx=a.dx, dy=a.dy))
     if act == "add":
-        return run_js("add", palette=a.palette, edge=a.on, x=a.x, y=a.y, tab=a.tab)
+        return _texto(run_js("add", palette=a.palette, edge=a.on, x=a.x, y=a.y, tab=a.tab))
     if act == "dataset":
-        return run_js("dataset", dataset=a.dataset, palette=a.palette, x=a.x, y=a.y, tab=a.tab)
+        return _texto(run_js("dataset", dataset=a.dataset, palette=a.palette, x=a.x, y=a.y, tab=a.tab))
     if act in ("undo", "redo"):
-        return run_js("tool", name="Deshacer" if act == "undo" else "Rehacer")  # botones de la barra; Ctrl+Y no rehace
+        return _texto(run_js("tool", name="Deshacer" if act == "undo" else "Rehacer"))  # Ctrl+Y no rehace
     if act == "layout":
-        return run_js("tool", name="Organizar el flujo")
+        return _texto(run_js("tool", name="Organizar el flujo"))
     if act == "fit":
-        return run_js("tool", name="Ajuste de zoom")
+        return _texto(run_js("tool", name="Ajuste de zoom"))
     if act == "script":
-        return run_js("script", node=a.node)
+        return _texto(run_js("script", node=a.node))
     raise flowctl.FlowError(f"accion desconocida: {act}")
 
 
-def main(argv=None) -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="dfemu ui", description="Control del editor abierto en Chrome (no recarga la pagina)")
     sub = ap.add_subparsers(dest="action", required=True)
     sub.add_parser("state", help="estado, nodos con su posicion y aristas")
@@ -384,7 +394,7 @@ def main(argv=None) -> int:
         sub.add_parser(n, help=h)
     s = sub.add_parser("script", help="script de Qlik que genera el flujo hasta un nodo (vista previa del script)")
     s.add_argument("node", nargs="?", help="nodo a seleccionar antes (por omision, el seleccionado)")
-    sys.stdout.reconfigure(encoding="utf-8")
+    utf8()
     try:
         print(run(ap.parse_args(argv)))
     except flowctl.FlowError as e:

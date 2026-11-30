@@ -10,8 +10,6 @@ README entre marcadores, para que la cifra no se escriba a mano.
 import argparse
 import json
 import os
-import re
-import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CATALOG = os.path.join(ROOT, "emulator", "processors.json")
@@ -59,8 +57,10 @@ def used_processors(cases: dict, allowed=None) -> set[str]:
 
 
 def coverage() -> dict:
-    catalog = json.load(open(CATALOG, encoding="utf-8"))
-    cases = json.load(open(CASES, encoding="utf-8"))
+    with open(CATALOG, encoding="utf-8") as f:
+        catalog = json.load(f)
+    with open(CASES, encoding="utf-8") as f:
+        cases = json.load(f)
     used = used_processors(cases, set(catalog))
     measured = sorted(p for p in catalog if p in used)
     pending = sorted(p for p in catalog if p not in used)

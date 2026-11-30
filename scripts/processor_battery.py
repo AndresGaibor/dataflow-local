@@ -39,7 +39,7 @@ def base_entity(remote: Remote) -> str:
     df = remote._get(f"v1/dataflows/{remote.dataflow_id(BASE_APP_ID)}")
     for n in df["graph"]["nodes"]:
         if n["component"]["type"] == "analyticsSource":
-            return n["component"]["properties"]["dataEntity"]["entityId"]
+            return str(n["component"]["properties"]["dataEntity"]["entityId"])
     raise SystemExit("el flujo base no tiene una fuente")
 
 
@@ -130,5 +130,7 @@ def main(names: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
+    from emulator.console import utf8_stdout
+
+    utf8_stdout()
     sys.exit(main(sys.argv[1:]))

@@ -18,8 +18,8 @@ EJECUTA, BORRADOR, SOLO_TENANT, REQUIERE_CONEXION, FALLA, NO_CONCLUYENTE = (
 
 def processors_of(d: dict) -> collections.Counter:
     """(processor, variante) -> veces, contando subflujos."""
-    out = collections.Counter()
-    for sf in [d["dataflow"]] + d.get("subflows", []):
+    out: collections.Counter = collections.Counter()
+    for sf in [d["dataflow"], *d.get("subflows", [])]:
         for n in sf["graph"]["nodes"]:
             if n.get("type") != "processor":
                 continue
@@ -44,7 +44,7 @@ def classify(exc: Exception, stub: bool = False) -> tuple[str, str]:
 
 class _AnyStub(dict):
     """connections para `--stub`: cualquier conexion se sirve con 20 filas de relleno"""
-    def get(self, key, default=None):
+    def get(self, key: str, default: object = None) -> dict:
         return {"type": "stub", "rows": 20}
 
 
@@ -60,7 +60,7 @@ def run_file(path: str, data_dir: str, stub: bool = False) -> tuple[str, str]:
         with tempfile.TemporaryDirectory() as tmp:
             runner.run(d, data_dir, tmp, _AnyStub() if stub else None)
         return EJECUTA, ""
-    except Exception as e:  # el estado resume el motivo; el detalle queda en la fila
+    except Exception as e:  # noqa: BLE001 - el estado resume el motivo; el detalle queda en la fila
         return classify(e, stub)
 
 

@@ -1,0 +1,120 @@
+# Operación
+
+Guía para instalar, configurar, diagnosticar y actualizar `dfemu` fuera del repositorio. Las reglas
+de seguridad están en [`SECURITY.md`](../SECURITY.md); lo medido contra Qlik, en
+[`banco-de-pruebas/`](banco-de-pruebas/01-hallazgos-api-qlik.md).
+
+## 1. Instalación
+
+Requisitos: **Python 3.11 o superior** (3.12 recomendado; el mínimo lo fija DuckDB 2) y, para hablar
+con el tenant, la CLI oficial `qlik` (la instala `dfemu setup` verificando su SHA-256).
+
+```bash
+python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install dfemu-1.0.0-py3-none-any.whl          # wheel del release
+dfemu --version
+dfemu doctor                                      # antes de tocar el tenant
+```
+
+Desde una copia del repositorio (desarrollo):
+
+```bash
+pip install -e .                                  # deja el comando `dfemu`
+pip install -r requirements.txt -r requirements-dev.txt
+python scripts/quality.py                         # ruff + mypy + pruebas
+```
+
+El paquete publica `py.typed`: si lo importa como biblioteca (`from emulator import runner`), su
+verificador de tipos ve las anotaciones.
+
+## 2. Configuración
+
+`dfemu setup` (una vez) instala la CLI, crea el contexto de Qlik pidiendo la API key con `getpass` y
+fija el espacio de pruebas y el flujo base en `dfemu.local.json` (ignorado por git). Todo lo demás se
+puede definir por entorno, que es lo que gana en un despliegue.
+
+| Variable | Por omisión | Para qué |
+|---|---|---|
+| `DFEMU_SPACE_ID` | — (obligatoria para escribir) | espacio de pruebas; solo se escribe en objetos `emu_` |
+| `DFEMU_BASE_APP` | marcador interno | app del flujo base que se clona y valida |
+| `DFEMU_QLIK` | autodetección | ruta al `qlik.exe` firmado (Windows con control de aplicaciones) |
+| `DFEMU_QLIK_CONTEXT` | contexto activo | otro contexto de la CLI sin activarlo |
+| `DFEMU_RETRIES` | `2` | reintentos extra de lecturas transitorias |
+| `DFEMU_RETRY_BACKOFF` | `0.5` | espera inicial (se duplica en cada reintento) |
+| `DFEMU_BROWSER_SESSION` | `chrome` | sesión de `playwright-cli` para `dfemu ui` y `dfemu flow` |
+| `DFEMU_CDP_PORT` | `9222` | puerto del Chrome con depuración remota (`flow capture cdp`) |
+| `DFEMU_MCP_APPLY` | `1` | `0` deja todas las escrituras del MCP en simulacro |
+| `DFEMU_MCP_ALLOW_WRITE` / `ALLOW_EXECUTE` / `ALLOW_DESTRUCTIVE` | `1` / `1` / `0` | permisos del servidor MCP |
+| `S3_ENDPOINT`, `S3_KEY`, `S3_SECRET` | — | destino S3/MinIO real con `--s3` |
+
+Nunca hay una variable con la API key: vive en el contexto de la CLI (`~/.qlik`).
+
+## 3. Códigos de salida
+
+| Código | Significado |
+|---|---|
+| `0` | todo correcto (o simulación completada sin `--apply`) |
+| `1` | hay diferencias, faltan páginas del espejo, el `.dfw` no es válido o falla una comprobación de `doctor` |
+| `2` | error de uso del CLI (argumentos) |
+| `124` | timeout de la CLI de Qlik (`Bridge` lo reporta con ese código) |
+
+Los comandos que escriben en el tenant **simulan** salvo `--apply`; una simulación sale con `0` y lo
+dice en la salida. `dfemu compare` sale con `1` si hay diferencias: es el comando que se usa como
+verificación automática.
+
+## 4. Diagnóstico
+
+```bash
+dfemu doctor            # entorno local: Python, paquete, CLI, contexto, espacio, corpus, escritura
+dfemu doctor --online   # ademas una lectura minima del tenant (credenciales y permisos)
+```
+
+`[FALTA]` rompe el uso y hace que el comando salga con `1`; `[aviso]` es opcional (por ejemplo, no
+tener `playwright-cli` si no va a usar `dfemu ui`). El informe no imprime el host del tenant, ni ids,
+ni la clave.
+
+Cuando algo falla con el tenant, el orden de comprobación es: `dfemu doctor --online`, luego
+`dfemu reload APP --apply` (deja el estado final y la línea útil del log), y después el apartado 10
+del banco de pruebas, que recoge los códigos ya vistos (`RELOADS-010`, `GENERIC ABORTED`, 401/403,
+tareas deshabilitadas).
+
+## 5. Reintentos y errores transitorios
+
+Las **lecturas** (`GET`) se reintentan hasta `DFEMU_RETRIES` veces cuando el fallo parece pasajero:
+timeout (`rc=124`), 429, 5xx, `RELOADS-010`, `GENERIC ABORTED`, `ECONNRESET`. La espera empieza en
+`DFEMU_RETRY_BACKOFF` y se duplica. Las **escrituras no se reintentan nunca**: repetir un `PUT` de
+grafo o un `POST` de recarga podría duplicar el efecto, y el repositorio prefiere un error visible a
+un estado raro. Si una escritura falla por algo transitorio, se relanza el comando.
+
+## 6. Actualización
+
+```bash
+pip install --upgrade dfemu-<nueva>-py3-none-any.whl
+dfemu --version
+dfemu doctor
+```
+
+Si `doctor` dice `paquete: codigo X, instalado Y`, hay dos instalaciones mezcladas: reinstale el wheel
+o desinstale la copia antigua. El `CHANGELOG.md` dice qué cambia entre versiones; los cambios que
+rompen se marcan en `### Cambiado` / `### Eliminado`.
+
+## 7. Publicar una versión (mantenedores)
+
+1. Suba la versión en `emulator/_version.py` (único sitio) y anote el cambio en `CHANGELOG.md` bajo
+   el nuevo `## [X.Y.Z] - fecha`.
+2. `python scripts/quality.py` en verde; `python scripts/test_coverage.py` deja el README al día y
+   `python scripts/test_coverage.py --check --min 90` es la puerta que corre el CI (falla si la
+   cobertura baja del piso de 90 %).
+3. `python -m build && python -m twine check dist/*` (o deje que lo haga el CI del release).
+4. Etiquete y empuje la etiqueta: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+El workflow `release.yml` comprueba que la etiqueta coincide con `_version.py`, construye sdist y
+wheel, los prueba en un entorno limpio, publica el release de GitHub con las notas del CHANGELOG y
+—solo si el repositorio define `PUBLISH_TO_PYPI=true`— los sube a PyPI con *trusted publishing*.
+
+## 8. Límites conocidos
+
+- El emulador no ejecuta nodos `script` ni `pivot`/`map-fields` sin datos medidos: ver el handoff.
+- `dfemu compare` compara huellas (recuento, distintos, suma y primeras filas), no fila a fila.
+- La batería contra el tenant escribe y tarda: va por tandas de 6 a 12 casos.
+- `dfemu ui` depende de la pestaña del editor abierta en el Chrome del usuario.

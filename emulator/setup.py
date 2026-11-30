@@ -15,9 +15,11 @@ import sys
 import tarfile
 import urllib.request
 import zipfile
+from collections.abc import Callable
+from typing import cast
 from urllib.parse import urlparse
 
-from . import bridge
+from . import bridge, jsonio
 from .bridge import CLI_FILE, ROOT, TOOLS_DIR
 
 CLI_VERSION = "4.0.0"  # version verificada; subirla solo tras probar la nueva
@@ -35,8 +37,8 @@ def _download(url: str) -> bytes:
         raise SetupError(f"solo se descarga por https: {url}")
     req = urllib.request.Request(url, headers={"User-Agent": "dfemu-setup"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310 (https verificado arriba)
-            return r.read()
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return cast(bytes, r.read())
     except OSError as e:
         raise SetupError(f"no se pudo descargar {url}: {e}") from e
 
@@ -52,7 +54,8 @@ def asset_name(system: str | None = None, machine: str | None = None) -> str:
     return "qlik-" + kind  # en Apple Silicon corre con Rosetta
 
 
-def install_cli(download=_download, system: str | None = None, machine: str | None = None) -> str:
+def install_cli(download: Callable[[str], bytes] = _download, system: str | None = None,
+                machine: str | None = None) -> str:
     """Descarga la CLI, verifica su SHA-256 contra el archivo de checksums del release y la extrae."""
     name = asset_name(system, machine)
     sums = download(f"{RELEASES}/v{CLI_VERSION}/qlik_{CLI_VERSION}_checksums.txt").decode("utf-8", "replace")
@@ -63,15 +66,17 @@ def install_cli(download=_download, system: str | None = None, machine: str | No
     if hashlib.sha256(blob).hexdigest() != expected.lower():
         raise SetupError(f"el SHA-256 de {name} no coincide con el del release; no se instala")
     want = os.path.basename(CLI_FILE)
-    data = None
+    data: bytes | None = None
     if name.endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(blob)) as z:
-            member = next((n for n in z.namelist() if os.path.basename(n) == want), None)
-            data = z.read(member) if member else None
+            miembro_zip = next((n for n in z.namelist() if os.path.basename(n) == want), None)
+            data = z.read(miembro_zip) if miembro_zip else None
     else:
         with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as t:
-            member = next((m for m in t.getmembers() if m.isfile() and os.path.basename(m.name) == want), None)
-            data = t.extractfile(member).read() if member else None
+            info = next((m for m in t.getmembers() if m.isfile() and os.path.basename(m.name) == want), None)
+            if info is not None:
+                extraido = t.extractfile(info)
+                data = extraido.read() if extraido else None
     if data is None:
         raise SetupError(f"{want} no esta dentro de {name}")
     os.makedirs(TOOLS_DIR, exist_ok=True)
@@ -81,11 +86,12 @@ def install_cli(download=_download, system: str | None = None, machine: str | No
     return CLI_FILE
 
 
-def cli_works(runner=bridge.qlik_runner) -> bool:
+def cli_works(runner: bridge.Runner = bridge.qlik_runner) -> bool:
     return runner(["version"])[0] == 0
 
 
-def ensure_cli(runner=bridge.qlik_runner, ask=input, install=install_cli, assume_yes=False) -> str:
+def ensure_cli(runner: bridge.Runner = bridge.qlik_runner, ask: Callable[[str], str] = input,
+               install: Callable[..., str] = install_cli, assume_yes: bool = False) -> str:
     if cli_works(runner):
         return "CLI de Qlik: ok"
     if not assume_yes and ask(f"No hay una CLI de Qlik que funcione. Descargar qlik-cli v{CLI_VERSION} "
@@ -102,7 +108,8 @@ def _context_name(server: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "", urlparse(server).hostname or "") or "qlik"
 
 
-def ensure_context(runner=bridge.qlik_runner, ask=input, secret=getpass.getpass) -> str:
+def ensure_context(runner: bridge.Runner = bridge.qlik_runner, ask: Callable[[str], str] = input,
+                   secret: Callable[[str], str] = getpass.getpass) -> str:
     """Si la CLI ya autentica no hace nada; si no, pide la URL y la API key y crea el contexto."""
     if runner(PROBE)[0] == 0:
         return "Contexto de Qlik: ok"
@@ -129,19 +136,18 @@ def ensure_context(runner=bridge.qlik_runner, ask=input, secret=getpass.getpass)
 
 def load_local() -> dict:
     try:
-        with open(LOCAL_CONFIG, encoding="utf-8") as fh:
-            return json.load(fh)
+        return jsonio.read_object(LOCAL_CONFIG)
     except (OSError, ValueError):
         return {}
 
 
-def save_local(**values) -> None:
+def save_local(**values: object) -> None:
     cfg = {**load_local(), **values}
     with open(LOCAL_CONFIG, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh, indent=2)
 
 
-def _pick(label: str, options: list[tuple[str, str]], ask) -> str:
+def _pick(label: str, options: list[tuple[str, str]], ask: Callable[[str], str]) -> str:
     for i, (name, _) in enumerate(options, 1):
         print(f"  {i}. {name}")
     n = ask(f"{label} (numero): ").strip()
@@ -150,7 +156,8 @@ def _pick(label: str, options: list[tuple[str, str]], ask) -> str:
     return options[int(n) - 1][1]
 
 
-def ensure_workspace(b, ask=input, space: str | None = None, base_app: str | None = None) -> str:
+def ensure_workspace(b: bridge.Bridge, ask: Callable[[str], str] = input, space: str | None = None,
+                     base_app: str | None = None) -> str:
     """Fija DFEMU_SPACE_ID y DFEMU_BASE_APP (de los argumentos, del entorno o preguntando)."""
     from .remote import Remote
     stored_space = os.environ.get("DFEMU_SPACE_ID")
@@ -176,8 +183,9 @@ def ensure_workspace(b, ask=input, space: str | None = None, base_app: str | Non
     return f"Guardado en {os.path.basename(LOCAL_CONFIG)}"
 
 
-def run(assume_yes=False, space=None, base_app=None) -> None:
+def run(assume_yes: bool = False, space: str | None = None, base_app: str | None = None) -> int:
     """Orquesta los tres pasos; imprime cada resultado."""
     print(ensure_cli(assume_yes=assume_yes))
     print(ensure_context())
     print(ensure_workspace(bridge.Bridge(), space=space, base_app=base_app))
+    return 0

@@ -169,6 +169,19 @@ def test_script_set_necesita_texto_o_archivo(tmp_path):
     assert call(srv, "dfemu_script_set", app="emu_demo")["isError"]
 
 
+def test_script_set_desde_archivo_conserva_los_crlf(tmp_path):
+    """Un .qvs guardado con CRLF se lee tal cual y `dfemu_script_set --path` no revienta.
+
+    Regresión: se leía con `Path.read_text(newline="")`, que solo existe desde Python 3.13
+    (el repo soporta 3.11 y 3.12), así que la herramienta fallaba con TypeError.
+    """
+    qvs = tmp_path / "script.qvs"
+    qvs.write_bytes(b"LOAD 1 AS a;\r\nLOAD 2 AS b;\r\n")
+    assert mcp._read_script(str(qvs)) == "LOAD 1 AS a;\r\nLOAD 2 AS b;\r\n"
+    srv, _ = server(tmp_path)
+    assert "script subido" in text(call(srv, "dfemu_script_set", app="emu_demo", path=str(qvs)))
+
+
 def test_script_validate_devuelve_los_errores(tmp_path):
     r = FakeRunner({("POST", "v1/apps/validatescript"): {"Errors": [{"qErrorString": "syntax error"}]}})
     tools = mcp.Tools(bridge_factory=lambda apply: Bridge(runner=r, apply=apply))

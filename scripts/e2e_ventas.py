@@ -16,9 +16,18 @@ import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from emulator import bridge, compare, oracle, runner  # noqa: E402
+from emulator import bridge, compare, jsonio, oracle, runner  # noqa: E402
 from emulator.builder import Flow, agg, flt, join  # noqa: E402
 from emulator.remote import BASE_APP_ID, Remote  # noqa: E402
+
+def _load_json(path: str) -> dict:
+    return jsonio.read_object(path)
+
+
+def _save_json(path: str, data, **kw) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, **kw)
+
 
 CLIENTES = ["cliente_id", "cedula", "nombre", "apellido", "fecha_nacimiento", "ciudad", "provincia", "region",
             "email", "telefono", "segmento", "fecha_registro"]
@@ -152,13 +161,14 @@ def main(argv):
     if "--init" in argv:
         base = BASE_APP_ID
         if name in ("normalizacion", "calidad"):  # el flujo `normalizacion` del espacio ya tiene registradas estas fuentes; se copia (solo lectura) a un emu_*
-            items = b.get("v1/items", {"spaceId": json.load(open(os.path.join(ROOT, "dfemu.local.json")))["DFEMU_SPACE_ID"], "limit": 100})
+            local = _load_json(os.path.join(ROOT, "dfemu.local.json"))
+            items = b.get("v1/items", {"spaceId": local["DFEMU_SPACE_ID"], "limit": 100})
             base = next(i["resourceId"] for i in (items if isinstance(items, list) else items["data"]) if i.get("name", "").startswith("normaliza"))
         c = r.clone(base, f"emu_e2e_{name}")
-        json.dump({"app": c.app_id, "df": c.dataflow_id}, open(clone_file, "w"))
+        _save_json(clone_file, {"app": c.app_id, "df": c.dataflow_id})
         print("clon creado; registre las fuentes desde el editor y repita sin --init")
         return 0
-    ids = json.load(open(clone_file))
+    ids = _load_json(clone_file)
     df = r._get(f"v1/dataflows/{ids['df']}")
     ents = {n["label"]: n["component"]["properties"]["dataEntity"]["entityId"] for n in df["graph"]["nodes"] if n["type"] == "source"}
     clone = type("C", (), {"app_id": ids["app"], "dataflow_id": ids["df"], "name": f"emu_e2e_{name}"})()
@@ -167,12 +177,14 @@ def main(argv):
         print("SERVIDOR", res.validity.get("status"), json.dumps(res.validity.get("nodesConstraintViolations"))[:600])
         return 1
     remote = oracle.run_script(b, res.script, uuid.uuid4().hex[:8], head=HEAD)
-    json.dump(remote, open(os.path.join(ROOT, "out", f"e2e_{name}_remote.json"), "w"), default=str)  # out/ esta ignorado: evita repetir la ejecucion
+    _save_json(os.path.join(ROOT, "out", f"e2e_{name}_remote.json"), remote, default=str)  # out/ esta ignorado: evita repetir la ejecucion
     diffs = compare.compare(local, remote, skip_head=frozenset())
     print("OK: emulador y tenant coinciden" if not diffs else "DIFERENCIAS:\n  " + "\n  ".join(diffs))
     return 1 if diffs else 0
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
+    from emulator.console import utf8_stdout
+
+    utf8_stdout()
     sys.exit(main(sys.argv[1:]))

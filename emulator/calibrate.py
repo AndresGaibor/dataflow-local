@@ -1,67 +1,68 @@
 """Calibra el validador local (dfw.validate) contra el veredicto del servidor sobre mutaciones de un .dfw."""
 import copy
-from typing import Callable, NamedTuple
+from typing import Any, NamedTuple, cast
+from collections.abc import Callable
 
 from . import dfw
 from .bridge import BridgeError
 
 
-def _nodes(d):
-    return d["dataflow"]["graph"]["nodes"]
+def _nodes(d: dict[str, Any]) -> list[dict[str, Any]]:
+    return cast(list[dict[str, Any]], d["dataflow"]["graph"]["nodes"])
 
 
-def _of(d, ctype):
+def _of(d: dict[str, Any], ctype: str) -> dict[str, Any]:
     return next(n for n in _nodes(d) if n["component"]["type"] == ctype)
 
 
-def _cfg(n):
-    return n["component"]["properties"]["configuration"]
+def _cfg(n: dict[str, Any]) -> dict[str, Any]:
+    return cast(dict[str, Any], n["component"]["properties"]["configuration"])
 
 
-def _target_settings(d):
-    return _cfg(next(n for n in _nodes(d) if n["type"] == "target"))["settings"]
+def _target_settings(d: dict[str, Any]) -> dict[str, Any]:
+    return cast(dict[str, Any], _cfg(next(n for n in _nodes(d) if n["type"] == "target"))["settings"])
 
 
-def _sin_aristas(d):
+def _sin_aristas(d: dict) -> None:
     d["dataflow"]["graph"]["edges"] = []
 
 
-def _target_sin_filename(d):
+def _target_sin_filename(d: dict) -> None:
     _target_settings(d)["fileName"] = ""
 
 
-def _target_sin_extension(d):
+def _target_sin_extension(d: dict) -> None:
     _target_settings(d)["extension"] = ""
 
 
-def _formato_xlsx(d):
+def _formato_xlsx(d: dict) -> None:
     _target_settings(d)["format"] = "xlsx"
 
 
-def _formato_invalido(d):
+def _formato_invalido(d: dict) -> None:
     _target_settings(d)["format"] = "zzz"
 
 
-def _sin_target(d):
+def _sin_target(d: dict) -> None:
     d["dataflow"]["graph"]["nodes"] = [n for n in _nodes(d) if n["type"] != "target"]
     d["dataflow"]["graph"]["edges"] = []
 
 
-def _sin_source(d):
+def _sin_source(d: dict) -> None:
     d["dataflow"]["graph"]["nodes"] = [n for n in _nodes(d) if n["type"] != "source"]
 
 
-def _processor_sin_configurar(d):
+def _processor_sin_configurar(d: dict) -> None:
     for n in _nodes(d):
         if n["type"] not in ("source", "target"):
             _cfg(n)["$state"] = "UNCONFIGURED"
 
 
-def _selectors_vacios(d):
+def _selectors_vacios(d: dict) -> None:
     _cfg(_of(d, "field-selector"))["selectors"] = []
 
 
-def _ids_duplicados(d):
+def _ids_duplicados(d: dict) -> None:
     _nodes(d)[1]["id"] = _nodes(d)[0]["id"]
 
 

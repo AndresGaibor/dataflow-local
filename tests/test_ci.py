@@ -40,6 +40,24 @@ def test_steps_cover_tests_coverage_mcp_and_samples(workflow):
     assert "emulator.cli coverage" in workflow
 
 
+def test_steps_cover_the_quality_gate(workflow):
+    """El CI corre lo mismo que `python scripts/quality.py`: si falta un paso, la puerta no existe."""
+    assert "pip install -r requirements-dev.txt" in workflow
+    assert re.search(r"run: ruff check \.", workflow)
+    assert re.search(r"run: mypy\b", workflow)
+
+
+def test_quality_script_runs_the_same_three_checks():
+    quality = (ROOT / "scripts" / "quality.py").read_text(encoding="utf-8")
+    assert '"ruff"' in quality and '"mypy"' in quality
+    assert '"pytest"' in quality and "--fast" in quality
+
+
+def test_requirements_dev_pin_the_two_static_tools():
+    text = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8")
+    assert "ruff==" in text and "mypy==" in text
+
+
 def test_workflow_uses_existing_actions(workflow):
     assert re.search(r"uses: actions/checkout@v\d+", workflow)
     assert re.search(r"uses: actions/setup-python@v\d+", workflow)

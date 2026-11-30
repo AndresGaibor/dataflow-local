@@ -24,10 +24,14 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, TextIO
+
+from . import __version__
 
 PROTOCOL = "2025-06-18"
-SERVER = {"name": "dfemu", "version": "0.1.0"}
+SERVER = {"name": "dfemu", "version": __version__}
 RUN_TERMINAL = ("finished", "failed", "stopped", "canceled", "cancelled", "success", "completed")
 RISK_ENV = {"write": "DFEMU_MCP_ALLOW_WRITE", "execute": "DFEMU_MCP_ALLOW_EXECUTE",
             "destructive": "DFEMU_MCP_ALLOW_DESTRUCTIVE"}
@@ -100,6 +104,15 @@ def _emu_name(name: str, what: str = "el objeto") -> str:
     return name
 
 
+def _read_script(path: str) -> str:
+    """Lee el .qvs tal cual esta en disco: `newline=""` conserva los CRLF que guardo el editor.
+
+    `Path.read_text` no admite `newline` antes de Python 3.13 y el repo soporta 3.11 y 3.12.
+    """
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
 def _text(s: str) -> dict:
     return {"content": [{"type": "text", "text": s}]}
 
@@ -107,12 +120,13 @@ def _text(s: str) -> dict:
 class Tools:
     """Implementaciones. `remote_factory` permite inyectar un doble en las pruebas."""
 
-    def __init__(self, root: Path | None = None, remote_factory=None, bridge_factory=None, env: dict | None = None):
+    def __init__(self, root: Path | None = None, remote_factory: Callable[[bool], Any] | None = None,
+                 bridge_factory: Callable[[bool], Any] | None = None, env: dict[str, str] | None = None) -> None:
         self.root = Path(root) if root else _root()
         self.env = dict(os.environ if env is None else env)
         self._remote_factory = remote_factory
         self._bridge_factory = bridge_factory
-        self.on_progress = None  # callable(str) -> None; el servidor lo conecta a notifications/progress
+        self.on_progress: Callable[[str], None] | None = None  # el servidor lo conecta a notifications/progress
         self._bridges: dict[bool, object] = {}
         self._remotes: dict[bool, object] = {}
 
@@ -121,7 +135,7 @@ class Tools:
         if callable(self.on_progress):
             self.on_progress(str(msg))
 
-    def bridge(self, apply: bool):
+    def bridge(self, apply: bool) -> Any:
         apply = apply and self.env.get("DFEMU_MCP_APPLY", "1") != "0"  # simulacro global
         if apply not in self._bridges:
             if self._bridge_factory:
@@ -133,7 +147,7 @@ class Tools:
             self._bridges[apply] = b
         return self._bridges[apply]
 
-    def remote(self, apply: bool = False):
+    def remote(self, apply: bool = False) -> Any:
         if apply not in self._remotes:
             if self._remote_factory:
                 r = self._remote_factory(apply)
@@ -144,7 +158,7 @@ class Tools:
             self._remotes[apply] = r
         return self._remotes[apply]
 
-    def _flow(self, name: str):
+    def _flow(self, name: str) -> Any:
         remote = self.remote(False)
         if re.fullmatch(r"[0-9a-f]{24}", name or ""):
             for f in remote.list_dataflows():
@@ -153,7 +167,7 @@ class Tools:
             raise Failed(f"no existe un flujo con id `{name}`")
         try:
             return remote.find(name)  # por nombre: el listado general se trunca
-        except Exception as e:  # noqa: BLE001 - el cliente ve el motivo real
+        except Exception as e:
             raise Failed(str(e)) from e
 
     # ----- lectura -----
@@ -181,7 +195,7 @@ class Tools:
         lines += [f"- {f.name} ({f.app_id})" for f in emu] or ["- (ninguno)"]
         return "\n".join(lines)
 
-    def flow_get(self, flow: str, format: str = "summary") -> str:  # noqa: A002 - el nombre lo fija el esquema
+    def flow_get(self, flow: str, format: str = "summary") -> str:
         ref = self._flow(flow)
         dump = self.remote(False).pull(ref.app_id)
         graph = (dump.get("dataflow") or {}).get("graph") or dump.get("graph") or {}
@@ -198,11 +212,11 @@ class Tools:
 
     def processors(self) -> str:
         cat = json.loads((self.root / "emulator" / "processors.json").read_text(encoding="utf-8"))
-        types = sorted(cat) if isinstance(cat, dict) else sorted(cat)
+        types = sorted(cat)
         cases_file = self.root / "scripts" / "processor_battery_cases.json"
         cases = json.loads(cases_file.read_text(encoding="utf-8")) if cases_file.exists() else {}
         covered = set()
-        for ctype, cfg in cases.values():
+        for cfg in cases.values():
             if isinstance(cfg, dict) and cfg.get("type"):
                 covered.add(cfg["type"])
         lines = [f"catalogo: {len(types)} processors; casos de bateria: {len(cases)}", ""]
@@ -228,7 +242,8 @@ class Tools:
     def docs_search(self, query: str, limit: int = 20) -> str:
         if not query.strip():
             raise Failed("`query` no puede ir vacio")
-        hits, total = [], 0
+        hits: list[str] = []
+        total = 0
         for p in sorted((self.root / "docs").rglob("*.md")):
             try:
                 for i, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
@@ -296,7 +311,8 @@ class Tools:
         rid = r.get("id")
         if not wait or not rid:
             return f"ejecucion lanzada: {rid} ({r.get('status')})"
-        deadline, seen = time.monotonic() + float(timeout), []
+        deadline = time.monotonic() + float(timeout)
+        seen: list[str] = []
         while True:
             runs = automate.runs(b, automation) or []
             cur = next((x for x in runs if x.get("id") == rid), runs[0] if runs else {})
@@ -340,7 +356,7 @@ class Tools:
         return f"{ref.name}: " + reload.summary(r)
 
     # ----- edicion de grafos por API (sin navegador) -----
-    def _graph_of(self, flow: str):
+    def _graph_of(self, flow: str) -> tuple[Any, dict, dict]:
         """Flujo emu_ + su volcado + el grafo, comprobando el prefijo antes de tocar nada."""
         ref = self._flow(flow)
         _emu_name(ref.name, "el flujo a editar")
@@ -350,7 +366,7 @@ class Tools:
             raise Failed(f"`{ref.name}` no tiene grafo legible")
         return ref, dump, graph
 
-    def _push(self, ref, dump: dict, graph: dict, nota: str = "") -> str:
+    def _push(self, ref: Any, dump: dict, graph: dict, nota: str = "") -> str:
         from .remote import Clone
 
         res = self.remote(True).push_graph(Clone(ref.app_id, dump["dataflowId"], ref.name), graph)
@@ -463,13 +479,13 @@ class Tools:
     # ----- Qlik script -----
     def script_get(self, app: str) -> str:
         ref = self._flow(app)
-        return f"script de {ref.name}:\n\n" + self.bridge(False).script_get(ref.app_id)
+        return f"script de {ref.name}:\n\n" + str(self.bridge(False).script_get(ref.app_id))
 
     def script_set(self, app: str, script: str = "", path: str = "") -> str:
         ref = self._flow(app)
         _emu_name(ref.name, "la app del script")
         if path:
-            text = Path(path).read_text(encoding="utf-8", newline="")
+            text = _read_script(path)
         elif script:
             text = script
         else:
@@ -479,7 +495,7 @@ class Tools:
 
     def script_validate(self, script: str = "", path: str = "") -> str:
         if path:
-            text = Path(path).read_text(encoding="utf-8", newline="")
+            text = _read_script(path)
         elif script:
             text = script
         else:
@@ -585,9 +601,9 @@ class Tools:
     def docs_check(self) -> str:
         import subprocess
 
-        p = subprocess.run([sys.executable, "scripts/docsync.py", "--check"], cwd=str(self.root),
+        p = subprocess.run([sys.executable, "scripts/docsync.py", "--check"], cwd=str(self.root), check=False,
                            capture_output=True, text=True, encoding="utf-8", timeout=900)
-        tail = [l for l in (p.stdout + p.stderr).strip().splitlines() if l.strip()][-3:]
+        tail = [linea for linea in (p.stdout + p.stderr).strip().splitlines() if linea.strip()][-3:]
         return ("ok: " if p.returncode == 0 else "falta documentacion: ") + " | ".join(tail)
 
     def compare(self, file: str, data_dir: str = "data/practica", head: int = 0, app: str = "", base: str = "") -> str:
@@ -671,17 +687,20 @@ REGISTRY: dict[str, tuple[str, str, dict, str]] = {
     # ----- edicion de grafos (API) -----
     "dfemu_flow_clone": ("write", "Clona un flujo base en un flujo emu_ nuevo.", _schema(
         {"base": _S, "name": _S}, ["base", "name"]), "flow_clone"),
-    "dfemu_flow_add_node": ("write", "Inserta un processor tras un nodo y sube el grafo (acepta el tipo o el nombre de la paleta). "
-                                     "`feed` conecta entradas extra: {LOOKUP: 'filtro:REJECT'} (obligatoria en map-fields).",
+    "dfemu_flow_add_node": ("write",
+                            ("Inserta un processor tras un nodo y sube el grafo (acepta el tipo o el nombre de la paleta). "
+                             "`feed` conecta entradas extra: {LOOKUP: 'filtro:REJECT'} (obligatoria en map-fields)."),
                             _schema({"flow": _S, "type": _S, "after": _S, "config": {"type": "object"}, "label": _S,
                                      "feed": {"type": "object"}},
                                     ["flow", "type", "after"]), "flow_add_node"),
-    "dfemu_flow_create": ("write", "Crea un flujo desde cero (app nueva, no copia): una fuente por dataset y un "
-                                    "destino; la plantilla del destino se copia de `base` (shortcut).",
+    "dfemu_flow_create": ("write",
+                          ("Crea un flujo desde cero (app nueva, no copia): una fuente por dataset y un "
+                           "destino; la plantilla del destino se copia de `base` (shortcut)."),
                            _schema({"name": _S, "datasets": _S, "base": _S, "label": _S},
                                    ["name", "datasets"]), "flow_create"),
-    "dfemu_flow_add_source": ("write", "Registra un dataset del catalogo como fuente del flujo y añade su nodo "
-                                       "(el datasetId y el qri salen de v1/items; el conector se copia de una fuente existente).",
+    "dfemu_flow_add_source": ("write",
+                              ("Registra un dataset del catalogo como fuente del flujo y añade su nodo "
+                               "(el datasetId y el qri salen de v1/items; el conector se copia de una fuente existente)."),
                               _schema({"flow": _S, "dataset": _S, "label": _S, "to": _S, "fields": _S},
                                       ["flow", "dataset"]), "flow_add_source"),
     "dfemu_flow_set_node": ("write", "Mezcla configuracion en un nodo existente.", _schema(
@@ -855,10 +874,10 @@ class Server:
         return {"jsonrpc": "2.0", "id": mid,
                 "error": {"code": -32601, "message": f"metodo no soportado: {method}"}}
 
-    def serve(self, stdin=None, stdout=None) -> None:
+    def serve(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> None:
         fin, fout = stdin or sys.stdin, stdout or sys.stdout
-        for line in fin:
-            line = line.strip()
+        for bruta in fin:
+            line = bruta.strip()
             if not line:
                 continue
             try:
@@ -872,7 +891,8 @@ class Server:
             if token is not None and msg.get("method") == "tools/call":
                 counter = {"n": 0}
 
-                def emit(text: str, _fout=fout, _token=token, _n=counter) -> None:
+                def emit(text: str, _fout: TextIO = fout, _token: object = token,
+                         _n: dict[str, int] = counter) -> None:
                     _n["n"] += 1
                     _fout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/progress",
                                             "params": {"progressToken": _token, "progress": _n["n"],

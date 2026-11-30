@@ -8,8 +8,8 @@ Para quien siga: leer antes `CLAUDE.md` (reglas) y `01-hallazgos-api-qlik.md` (l
 
 | Comprobación | Comando | Resultado de la última corrida |
 |---|---|---|
-| Suite local | `python -m pytest -q` | **582 pasan, 1 omitida** (63 s) |
-| Cobertura publicada | `python scripts/test_coverage.py --check` | **82,7 % medido = 82,7 % en README** |
+| Suite local | `python -m pytest -q` | **761 pasan, 1 omitida** (70 s) |
+| Cobertura publicada | `python scripts/test_coverage.py --check --min 90` | **91,3 % medido = 91,3 % en README** |
 | Documentación espejo | `python scripts/docsync.py --check` | **2964/2964 páginas, 0 imágenes rotas** |
 | Cobertura de processors | `python scripts/processor_coverage.py` | 24 en catálogo, 157 casos, **20 con caso, 4 sin caso** |
 | MCP | `grep -c '"dfemu_' emulator/mcp.py` | **42 herramientas** |
@@ -37,6 +37,32 @@ Las cuatro sin caso son las que quedan de trabajo real: `map-fields`, `pivot`, `
   propio en `docs/banco-de-pruebas/`.
 - **MCP:** publica 42 herramientas, resources, prompts y `notifications/progress`; `dfemu_compare`,
   `dfemu_coverage`, `dfemu_docs_check` y `automation_run` ya esperan estado final.
+- **Puerta de calidad:** `python scripts/quality.py` junta `ruff check .` (defectos: except ciego,
+  `subprocess` sin `check`, archivo sin cerrar, `zip` de largos distintos, nombres que pisan funciones
+  del módulo), `mypy` y la suite; el CI corre los tres pasos (`requirements-dev.txt` fija las
+  versiones). Medido: 189 hallazgos de ruff y 55 errores de tipo al empezar, cero en los tres
+  comandos; **761 pruebas y 91,3 % de cobertura** (era 582 y 82,7 %).
+- **Paquete publicable (`1.0.0`).** `pip install dfemu-1.0.0-py3-none-any.whl` deja el comando `dfemu`
+  con el catálogo y `py.typed` dentro. La versión vive solo en `emulator/_version.py` (`pyproject.toml`
+  la lee con `dynamic`); `scripts/changelog.py` saca las notas del `CHANGELOG.md` y
+  `.github/workflows/release.yml` exige que la etiqueta coincida con esa versión antes de crear el
+  release (PyPI solo con `PUBLISH_TO_PYPI=true`, trusted publishing). Lo que se entrega al usuario
+  final está en `docs/OPERACION.md`, `SECURITY.md` y `tests/test_release.py` lo vigila.
+- **`dfemu doctor`**: informe del entorno (Python, paquete, CLI, contexto, espacio, corpus, escritura;
+  `--online` hace una lectura mínima del tenant) que sale con `1` si falta algo que rompe el uso, y
+  que no imprime host, URL ni ids (`doctor._sin_host`). Las lecturas transitorias (`429`, `5xx`,
+  `RELOADS-010`, timeout) se reintentan `DFEMU_RETRIES` veces con espera exponencial; las escrituras,
+  nunca.
+- **Tipos:** todo `emulator/` está anotado y `disallow_untyped_defs` es obligatorio ahí
+  (`[[tool.mypy.overrides]]` en `pyproject.toml`), así que un `def` nuevo sin tipos falla el CI.
+  `scripts/` va a su ritmo. `warn_unreachable` ya está activo. Siguiente escalón: `warn_return_any`
+  (42 avisos hoy, concentrados en `cli.py`, `mcp.py` y `discover_config.py`).
+- **Defectos que encontró el tipado:** `Path.read_text(newline=...)` (solo existe desde Python 3.13,
+  rompía `dfemu_script_set --path` en 3.11/3.12; ahora `mcp._read_script`, con regresión en
+  `tests/test_mcp_edit.py`); `ctx.subflows` asignado fuera de `Ctx`; `_close()` de `compare` con
+  `None` (los agregados de una columna vacía llegan a `None`); `run_processor` generaba SQL con un
+  `None` dentro cuando al processor le faltaba la entrada (ahora `Unsupported` con el motivo); y
+  `main()` del CLI devolvía `None` en `compare`, `cleanup` y `pull` (código de salida siempre 0).
 - **`dfemu ui`** (ver §4): localiza controles por nombre accesible y ejecuta recetas en una sola
   sesión de página.
 
@@ -161,7 +187,10 @@ Hechos que cambiaron el diseño (no volver a tropezar):
 
 ```bash
 cd /c/Users/USUARIO_BISOLUTION1/code/dataflow-local
-python -m pytest -q                                    # debe seguir en 582/1
+python -m pytest -q                                    # debe seguir en 761/1
+python scripts/quality.py --fast                       # ruff + mypy
+python scripts/test_coverage.py --check --min 90        # README al dia y sin bajar del piso
+dfemu doctor                                           # o: python -m emulator.cli doctor
 python scripts/docsync.py --check                      # debe seguir en 2964/2964
 python scripts/processor_coverage.py                   # los 4 sin caso, con motivo
 export DFEMU_BROWSER_SESSION=cdp2

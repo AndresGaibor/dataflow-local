@@ -14,6 +14,29 @@ Banco de pruebas para los Data Flows de Qlik Cloud (emulador, comparador, traduc
 - La batería contra el tenant (`scripts/processor_battery.py`) escribe en el tenant y tarda: lanzarla por tandas de 6 a 12 casos y en segundo plano. Si el sistema la corta por memoria, limpiar (`dfemu cleanup --apply`) y no relanzarla sin que se pida. Errores transitorios del tenant (`RELOADS-010`, `GENERIC ABORTED`): reintentar el caso.
 - Windows: la CLI de Qlik funciona con el binario firmado (ver `dfemu setup` y 10 bis); Git Bash no puede ejecutar el acceso directo de Chocolatey. Al escribir archivos con barras invertidas o saltos de línea dentro de cadenas, usar las herramientas de edición, no `python - <<EOF` con `\\n`: el escapado los corrompe.
 
+## Calidad (lo que corre el CI, en un comando)
+
+- `python scripts/quality.py` = `ruff check .` + `mypy` + la suite. Con `--fast`, solo lo estático. El utillaje se instala con `pip install -e .[dev]` (o `pip install -r requirements-dev.txt`).
+- **Antes de dar algo por bueno**, las tres cosas en verde. `ruff` (config en `pyproject.toml`) busca defectos, no estilo: except ciego, `subprocess` sin `check`, archivo sin cerrar, `zip` de largos distintos, nombres que pisan funciones del módulo. `mypy` va en estrictez gradual (`check_untyped_defs`, `strict_equality`): lo que ya se puede exigir hoy, sin reescribir el emulador.
+- Un error de tipo no es ruido: `Path.read_text(newline=...)` solo existe desde Python 3.13 y el repo soporta 3.11 y 3.12, así que `dfemu_script_set --path` reventaba (arreglado con `mcp._read_script`, con su regresión en `tests/test_mcp_edit.py`).
+- El paquete `emulator/` está anotado del todo: ahí `disallow_untyped_defs` es obligatorio (`[[tool.mypy.overrides]]`), así que un `def` nuevo sin tipos falla el CI. Al añadir código, anótalo; si una firma no se puede tipar todavía, se deja fuera del override y se explica por qué en el propio módulo. `scripts/` va a su ritmo.
+- Antes de anotar un parámetro, mirar lo que hace el cuerpo: `warn_unreachable` ya está activo y un `None` que se comprueba dentro (`if a is None`) demuestra que el tipo correcto era `float | None`, no `float`.
+- La salida de texto del CLI va por `emulator/console.py` (`utf8_stdout()`), no por `sys.stdout.reconfigure` repartido por los módulos.
+- **JSON que entra** (un `.dfw`, un volcado del navegador, la respuesta de la CLI) se lee con `emulator/jsonio.py`: comprueba la forma en el borde y devuelve ya tipado. `json.load` suelto devuelve `Any` y el error aparece tres funciones después.
+- `warn_return_any` está activo: si una función promete `str`, no puede devolver `Any`. `disallow_untyped_defs` cubre todo `emulator/*` (`module = ["emulator.*"]`), así que un módulo nuevo queda exigido sin tocar la configuración.
+- `python -m emulator` es el mismo CLI que `dfemu` (en Windows sin PATH es la vía corta). Los errores de entrada salen como `error: ...` con código 2 desde `cli.main`, no como traza.
+- Reglas nuevas de `ruff` se añaden solo si hay código que las cumple; si algo no se puede cumplir (un `except` que debe ser ciego), se justifica con `# noqa: <regla> - motivo`.
+- Para dudas de API de una librería (mypy, ruff, DuckDB, Playwright) se consulta la documentación con el MCP `context7` (`claude mcp list`), en vez de improvisar la configuración.
+
+## Empaquetado y release
+
+- **La versión vive en un solo sitio**: `emulator/_version.py`. `pyproject.toml` la lee (`dynamic = ["version"]`), `mcp.SERVER` la publica y `tests/test_release.py` comprueba que no se duplique. Al subir de versión, tocar ese archivo y añadir la sección en `CHANGELOG.md` (`scripts/changelog.py` la extrae para las notas del release).
+- `dfemu doctor` es el diagnóstico de campo (Python, paquete, CLI, contexto, espacio, corpus, escritura; `--online` añade una lectura del tenant). Cuando alguien reporta un fallo, pedir esa salida antes de tocar código: nunca imprime el host ni la clave (`doctor._sin_host`).
+- Una etiqueta `v*` dispara `.github/workflows/release.yml`: comprueba que la etiqueta coincide con `_version.py`, construye, prueba el wheel en un entorno limpio y crea el release con las notas. **Crear la etiqueta requiere que el usuario lo pida**, igual que un `push`.
+- `python scripts/test_coverage.py --check --min 90` es la puerta de cobertura (91,3 % medido); el CI la corre en cada push, junto con `ruff` y `mypy`.
+- El paquete no tiene dependencias de ejecución salvo DuckDB; el utillaje (ruff, mypy) va en el extra `dev` y en `requirements-dev.txt`. Dependabot (`dependabot.yml`) los mantiene al día semanalmente.
+- Instalarlo fuera del repo (`pip install dfemu-X-py3-none-any.whl`) debe seguir funcionando: el wheel lleva `processors.json` y `py.typed` (lo verifica el job `wheel`). Lo que se documenta para el usuario final está en `docs/OPERACION.md` y `SECURITY.md`.
+
 ## Recetas aprendidas (detalle en los documentos)
 - **`calculate-fields` por API**: un nodo nuevo sale `INVALID` (`POTENTIAL_STALE_EXPRESSION`); un `PUT` idéntico lo limpia y cada nivel encadenado necesita uno más. `Remote.push_graph` ya lo hace (tope `MAX_STALE_PUTS`).
 - **Nodo `script`**: no se puede crear desde cero (el `schemaEntityId` lo crea la interfaz con rutas `POST` bloqueadas). Se reutiliza el de una copia con `dfemu script-node`; el script nuevo debe declarar la tabla de salida registrada en el nodo, o el servidor da `VALID` y falla al ejecutar. El emulador no ejecuta `script`: se verifica con `dfemu translate --compare`.

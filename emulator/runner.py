@@ -1,7 +1,7 @@
 """Ejecuta un .dfw sobre DuckDB: origenes (CSV / BD), processors como SQL, destinos a disco o S3 (MinIO)."""
-import json
 import os
 import re
+from collections.abc import Callable
 
 import duckdb
 
@@ -17,25 +17,32 @@ class Unsupported(Exception):
 
 
 class Ctx:
-    def __init__(self, data_dir, out_dir, connections=None, s3=None):
+    def __init__(self, data_dir: str, out_dir: str, connections: dict | None = None,
+                 s3: dict | None = None) -> None:
         self.con = duckdb.connect()
-        self.data_dir, self.out_dir, self.connections, self.s3 = data_dir, out_dir, {} if connections is None else connections, s3
-        self.n, self.attached, self.report = 0, set(), []
+        self.data_dir = data_dir
+        self.out_dir = out_dir
+        self.connections: dict = {} if connections is None else connections
+        self.s3 = s3
+        self.n = 0
+        self.attached: set[str] = set()
+        self.report: list[dict] = []
         self.locale = ""  # collationLocale del flujo; de el salen los SET de formato de fecha del script de Qlik
-        self.fixed_decimals = {}  # columna -> decimales fijos al escribir (salida de ROUND/CEIL/FLOOR con precision > 0)
-        self.converted_dates = {}  # columna -> 'date' | 'timestamp' (salida de CONVERT_TO_DATE / CONVERT_TO_TIMESTAMP)
+        self.subflows: list = []  # subflows del .dfw, para resolver los nodos `subflow` (los rellena `run`)
+        self.fixed_decimals: dict[str, int] = {}  # columna -> decimales fijos al escribir (ROUND/CEIL/FLOOR con precision > 0)
+        self.converted_dates: dict[str, str] = {}  # columna -> 'date' | 'timestamp' (salida de CONVERT_TO_DATE / CONVERT_TO_TIMESTAMP)
         if s3:  # {"endpoint","key","secret"} -> MinIO/S3 real
             self.con.execute("INSTALL httpfs; LOAD httpfs")
             self.con.execute(f"SET s3_endpoint={lit(s3['endpoint'])}; SET s3_access_key_id={lit(s3['key'])}; "
                              f"SET s3_secret_access_key={lit(s3['secret'])}; SET s3_use_ssl=false; SET s3_url_style='path'")
 
-    def view(self, sql):
+    def view(self, sql: str) -> str:
         self.n += 1
         name = f"v{self.n}"
         self.con.execute(f"CREATE VIEW {name} AS {sql}")
         return name
 
-    def cols(self, v):
+    def cols(self, v: str) -> list[str]:
         return [r[0] for r in self.con.execute(f"DESCRIBE SELECT * FROM {v}").fetchall()]
 
 
@@ -44,7 +51,7 @@ class Ctx:
 _NUM_RE = r"^[+-]?(DIGITS+|DIGITS{1,3}(,DIGITS{3})+)([.]DIGITS+)?$".replace("DIGITS", BS + "d")
 
 
-def _qlik_symbols(ctx, view, text_cols, fields):
+def _qlik_symbols(ctx: Ctx, view: str, text_cols: list[str], fields: list[str]) -> str:
     """Qlik guarda cada valor distinto de un campo una sola vez: los textos que interpreta como el mismo numero o la misma fecha
     quedan con el primer texto leido (medido: '1,200.50' sale como '1200.50' si ya habia un '1200.50'; '09/09/2026' como
     '2026-09-09'). Numeros: `_NUM_RE`; fechas: YYYY-MM-DD, M/D/YYYY, con hora o con T.
@@ -63,7 +70,7 @@ def _qlik_symbols(ctx, view, text_cols, fields):
     return ctx.view(f"SELECT {', '.join(cols)} FROM {inner} ORDER BY __rn")  # la ventana reordena: se conserva el orden del archivo
 
 
-def _source(ctx, node, sources):
+def _source(ctx: Ctx, node: dict, sources: list[dict]) -> str:
     p = node["component"]["properties"]
     meta = next((s for s in sources if s["sourceId"] == (p.get("dataEntity") or {}).get("entityId")), None)
     if meta is None:
@@ -105,7 +112,7 @@ def _source(ctx, node, sources):
 
 
 # ---------- helpers de processors ----------
-def _per_col(ctx, v, c, fn, token=None):
+def _per_col(ctx: Ctx, v: str, c: dict, fn: Callable[[str], str], token: str | None = None) -> str:
     """aplica fn(expr_sql) a columnsToProcess; en sitio o como columna nueva"""
     targets, new = c["columnsToProcess"], c.get("shouldCreateNewColumn")
     name = c.get("newColumnName") or c.get("newColumnRename")
@@ -122,7 +129,7 @@ _FUNCS = {"SubField": "split_part", "Upper": "upper", "Lower": "lower", "Trim": 
 _TEXT_FUNCS = ("SubField", "Upper", "Lower", "Trim", "Len", "Left", "Right")
 
 
-def _first_arg_end(s, i):
+def _first_arg_end(s: str, i: int) -> int:
     """posicion del fin del primer argumento de la llamada que abre en s[i-1] == '(' (respeta comillas y parentesis anidados)"""
     depth, quote = 0, None
     for j in range(i, len(s)):
@@ -142,7 +149,7 @@ def _first_arg_end(s, i):
     return len(s)
 
 
-def _cast_text_args(s):
+def _cast_text_args(s: str) -> str:
     """Qlik acepta numeros en sus funciones de texto; DuckDB exige VARCHAR: envuelve el primer argumento en CAST"""
     for f in _TEXT_FUNCS:
         pos = 0
@@ -156,7 +163,7 @@ def _cast_text_args(s):
     return s
 
 
-def qexpr(s):
+def qexpr(s: str) -> str:
     """expresion Qlik -> SQL DuckDB (subconjunto)"""
     s = re.sub(r"\[([^\]]+)\]", lambda m: q(m.group(1)), s)
     s = _cast_text_args(s)
@@ -169,7 +176,7 @@ def qexpr(s):
     return s.replace("&", "||")
 
 
-def _cond(f):
+def _cond(f: dict) -> str:
     col = q(f["columnName"])
     rhs = q(f["columnToCompareWith"]) if f["compareWith"] == "COLUMN" else lit(f["value"])
     op = f["operator"]
@@ -187,7 +194,7 @@ def _cond(f):
     raise Unsupported(f"filter operator {op}")
 
 
-def _jfmt(p):  # patron Java/Qlik -> strptime
+def _jfmt(p: str) -> str:  # patron Java/Qlik -> strptime
     for a, b in (("yyyy", "%Y"), ("YYYY", "%Y"), ("MM", "%m"), ("dd", "%d"), ("DD", "%d"), ("HH", "%H"), ("hh", "%H"),
                  ("mm", "%M"), ("ss", "%S"), ("fff", "%g")):
         p = p.replace(a, b)
@@ -198,9 +205,11 @@ _DATE_TOKENS = {"year": "year", "month": "month", "day": "day", "quarter": "quar
                 "second": "second", "dayOfWeek": "dayofweek", "dayOfYear": "dayofyear", "weekOfYear": "week"}
 
 
-def run_processor(ctx, t, cfg, ins, node):
+def run_processor(ctx: Ctx, t: str, cfg: dict, ins: list[str], node: dict) -> dict[str, str]:
     """devuelve {tipo_de_handle: vista}"""
-    v = ins[0] if ins else None
+    if not ins:  # un processor sin entrada es un grafo roto: mejor decirlo que generar SQL con un None dentro
+        raise Unsupported(f"processor {t} sin entrada conectada")
+    v = ins[0]
     D = lambda sql: {"DEFAULT": ctx.view(sql)}
     if t == "filter":
         conds = [_cond(f) for f in cfg["filters"]]
@@ -219,10 +228,10 @@ def run_processor(ctx, t, cfg, ins, node):
     if t == "union":
         return D(" UNION ALL BY NAME ".join(f"SELECT * FROM {i}" for i in ins) if cfg["unionAll"] else " UNION BY NAME ".join(f"SELECT * FROM {i}" for i in ins))
     if t == "join":
-        l, r = ins
-        lc, rc = ctx.cols(l), ctx.cols(r)
-        drop = {c["rightKey"] for c in cfg["conditions"] if not c.get("keepBothKeysInOutput")}
-        rsel = [f"r.{q(c)} AS {q(c + '_1' if c in lc else c)}" for c in rc if c not in drop]  # shortcut: colision -> sufijo _1
+        izquierda, derecha = ins
+        lc, rc = ctx.cols(izquierda), ctx.cols(derecha)
+        quitar = {c["rightKey"] for c in cfg["conditions"] if not c.get("keepBothKeysInOutput")}
+        rsel = [f"r.{q(c)} AS {q(c + '_1' if c in lc else c)}" for c in rc if c not in quitar]  # shortcut: colision -> sufijo _1
         kind = {"INNER_JOIN": "INNER", "LEFT_OUTER_JOIN": "LEFT", "RIGHT_OUTER_JOIN": "RIGHT", "FULL_OUTER_JOIN": "FULL"}[cfg["joinFunction"]]
         on = " AND ".join(f"l.{q(c['leftKey'])} = r.{q(c['rightKey'])}" for c in cfg["conditions"])
         # Orden de salida determinista: filas de la izquierda en su orden y al final las que solo estan a la derecha. NO es el orden
@@ -232,9 +241,10 @@ def run_processor(ctx, t, cfg, ins, node):
         lsel = "l.* EXCLUDE (__ln)"
         if kind in ("FULL", "RIGHT"):
             lsel += " REPLACE (" + ", ".join(f"coalesce(l.{q(c['leftKey'])}, r.{q(c['rightKey'])}) AS {q(c['leftKey'])}"
-                                             for c in cfg["conditions"] if c["rightKey"] in drop) + ")" if drop else ""
-        return D(f"SELECT {lsel}{''.join(', ' + x for x in rsel)} FROM (SELECT *, row_number() OVER () AS __ln FROM {l}) l "
-                 f"{kind} JOIN (SELECT *, row_number() OVER () AS __rn FROM {r}) r ON {on} ORDER BY l.__ln NULLS LAST, r.__rn")
+                                             for c in cfg["conditions"] if c["rightKey"] in quitar) + ")" if quitar else ""
+        return D(f"SELECT {lsel}{''.join(', ' + x for x in rsel)} FROM (SELECT *, row_number() OVER () AS __ln FROM {izquierda}) l "
+                 f"{kind} JOIN (SELECT *, row_number() OVER () AS __rn FROM {derecha}) r ON {on} "
+                 f"ORDER BY l.__ln NULLS LAST, r.__rn")
     if t == "aggregate":
         ops = {"SUM": "sum", "COUNT": "count", "AVG": "avg", "MIN": "min", "MAX": "max", "MEDIAN": "median", "COUNT_DISTINCT": "count(DISTINCT"}
         g = [x["fieldPath"] for x in cfg["groupBy"]]
@@ -316,8 +326,8 @@ def run_processor(ctx, t, cfg, ins, node):
     return _typed(ctx, t, cfg, v)
 
 
-def _typed(ctx, t, cfg, v):
-    k, D = cfg.get("type"), (lambda sql: {"DEFAULT": ctx.view(sql)})
+def _typed(ctx: Ctx, t: str, cfg: dict, v: str) -> dict[str, str]:
+    k, D = str(cfg.get("type") or ""), (lambda sql: {"DEFAULT": ctx.view(sql)})
     if t == "math":
         c = cfg[dfw.TYPED["math"][k]]
         # Qlik: Sin, Cos, Tan, Log10, Log; el logaritmo de un no positivo es NULL (DuckDB daria error)
@@ -393,7 +403,7 @@ def _typed(ctx, t, cfg, v):
 
             return D(_per_col(ctx, v, c, _sub))
         if k == "CONVERT_TO_STRING":  # Text([c])
-            return D(_per_col(ctx, v, c, lambda x: S(x)))
+            return D(_per_col(ctx, v, c, S))
         if k == "REMOVE_NON_ALPHA_NUM_CHARS":  # KeepChar([c], ALPHA_NUM_CHARS); shortcut: solo letras ASCII y digitos
             return D(_per_col(ctx, v, c, lambda x: f"regexp_replace({S(x)}, '[^A-Za-z0-9]', '', 'g')"))
         if k == "MATCHES_PATTERN":  # IF(CountRegEx([c], regex), Dual('TRUE',-1), Dual('FALSE',0)) AS [c_matching] (medido 2026-11-27)
@@ -404,7 +414,7 @@ def _typed(ctx, t, cfg, v):
                 raise Unsupported(f"matches pattern {c.get('proposedPattern')}")
             return D(_derived(v, c, "matching", lambda x: f"CASE WHEN regexp_matches({S(x)}, '{pat}') THEN 'TRUE' ELSE 'FALSE' END"))
         if k == "REMOVE_CONSECUTIVE_CHARACTERS":  # ReplaceRegEx([c], '(\Q\\s\E){2,}', ' '): con el patron por defecto no cambia nada util
-            return D(_per_col(ctx, v, c, lambda x: S(x)))
+            return D(_per_col(ctx, v, c, S))
         if k == "CUT":  # EQUALS: IF(Match([c], 'a'), '', [c]); CONTAINS: Replace([c], 'a', ''); STARTS_WITH/ENDS_WITH: corta el borde; shortcut: sin regex
             c = cfg["cutConfiguration"]
             op, val = c["pattern"]["operator"], lit(c["pattern"]["value"])
@@ -454,7 +464,7 @@ def _typed(ctx, t, cfg, v):
             c, fn = cfg[dfw.TYPED["numbers"][k]], _ROUND[k]
             p = int(c.get("precision") or 0)
 
-            def rnd(x):
+            def rnd(x: str) -> str:
                 x = f"TRY_CAST({x} AS DOUBLE)"
                 if p == 0:
                     return f"{fn}({x})"
@@ -495,23 +505,28 @@ def _typed(ctx, t, cfg, v):
         c = cfg["splitTextInPartsConfiguration"]
         sep = " " if c["separator"] == "SPACE" else c["customSeparatorValue"]
         col = c["columnsToProcess"][0]
-        n, S = c["parts"], f"CAST({q(col)} AS VARCHAR)"
+        n, col_sql = c["parts"], f"CAST({q(col)} AS VARCHAR)"
         # Qlik: SubField(c, sep, i) AS [c-split_i]; la ultima parte conserva el resto (Mid(c, Index(c, sep, n-1) + 1)), '' si falta.
         # shortcut: para parts > 2 se supone la misma regla (solo se midio parts = 2); verificar con un flujo de 3 partes
         # una parte que no existe es NULL, no '' (SubField fuera de rango y Mid(c, '') dan NULL; medido en una cadena con REPLACE_ON_VALUE)
-        parts = [f"CASE WHEN len(string_split({S}, {lit(sep)})) >= {i} THEN split_part({S}, {lit(sep)}, {i}) END AS {q(f'{col}-split_{i}')}"
+        parts = [f"CASE WHEN len(string_split({col_sql}, {lit(sep)})) >= {i} "
+                 f"THEN split_part({col_sql}, {lit(sep)}, {i}) END AS {q(f'{col}-split_{i}')}"
                  for i in range(1, n)]
-        parts.append(f"CASE WHEN len(string_split({S}, {lit(sep)})) >= {n} THEN "
-                     f"array_to_string(list_slice(string_split({S}, {lit(sep)}), {n}, 1000000), {lit(sep)}) END AS {q(f'{col}-split_{n}')}")
+        parts.append(f"CASE WHEN len(string_split({col_sql}, {lit(sep)})) >= {n} THEN "
+                     f"array_to_string(list_slice(string_split({col_sql}, {lit(sep)}), {n}, 1000000), {lit(sep)}) "
+                     f"END AS {q(f'{col}-split_{n}')}")
         return D(f"SELECT *, {', '.join(parts)} FROM {v}")
     if t == "field-concatenator":
         c = cfg["concatConfiguration"]
-        a, b = q(c["columnsToProcess"][0]), q(c["selectedColumn"])
-        sep = (f"CASE WHEN coalesce(CAST({a} AS VARCHAR),'') <> '' AND coalesce(CAST({b} AS VARCHAR),'') <> '' THEN {lit(c['separator'])} ELSE '' END"
+        col_a, col_b = q(c["columnsToProcess"][0]), q(c["selectedColumn"])
+        sep = (f"CASE WHEN coalesce(CAST({col_a} AS VARCHAR),'') <> '' AND coalesce(CAST({col_b} AS VARCHAR),'') <> '' "
+               f"THEN {lit(c['separator'])} ELSE '' END"
                if c["separatorCondition"] == "BOTH_VALUES_NOT_EMPTY" else lit(c["separator"]))
-        e = f"{lit(c['prefix'])} || coalesce(CAST({a} AS VARCHAR),'') || {sep} || coalesce(CAST({b} AS VARCHAR),'') || {lit(c['suffix'])}"
+        expr = (f"{lit(c['prefix'])} || coalesce(CAST({col_a} AS VARCHAR),'') || {sep} || "
+                f"coalesce(CAST({col_b} AS VARCHAR),'') || {lit(c['suffix'])}")
         name = c["newColumnName"] or f"{c['columnsToProcess'][0]}_{c['selectedColumn']}"  # shortcut: nombre por defecto supuesto
-        return D(f"SELECT *, {e} AS {q(name)} FROM {v}") if c["shouldCreateNewColumn"] else D(f"SELECT * REPLACE ({e} AS {a}) FROM {v}")
+        return (D(f"SELECT *, {expr} AS {q(name)} FROM {v}") if c["shouldCreateNewColumn"]
+                else D(f"SELECT * REPLACE ({expr} AS {col_a}) FROM {v}"))
     if t == "date":
         return D(_date(ctx, v, k, cfg[dfw.TYPED["date"][k]]))
     raise Unsupported(f"processor {t}")
@@ -522,7 +537,7 @@ _FMT = {"THOUSAND_WITHOUT_DECIMAL": (0, False), "THOUSAND_WITH_1_DECIMAL": (1, F
         "PERCENTAGE_WITHOUT_DECIMAL": (0, True), "PERCENTAGE_WITH_1_DECIMAL": (1, True), "PERCENTAGE_WITH_2_DECIMAL": (2, True)}
 
 
-def _format_number(c, x):
+def _format_number(c: dict, x: str) -> str:
     """num([c], '#,##0.00', dec, mil) / num([c], '0.0%', ...); shortcut: sin formato personalizado (CUSTOM)"""
     if c["outputFormat"] not in _FMT:
         raise Unsupported(f"FORMAT_NUMBER {c['outputFormat']}")
@@ -537,7 +552,7 @@ _TRUNC = {"YEAR": ("year", "date"), "MONTH": ("month", "date"), "DAY": ("day", "
           "HOUR": ("hour", "timestamp"), "MINUTE": ("minute", "timestamp"), "SECOND": ("second", "timestamp")}
 
 
-def _derived(v, c, suffix, fn):
+def _derived(v: str, c: dict, suffix: str, fn: Callable[[str], str]) -> str:
     """columna nueva `<col>_<suffix>` por cada columna a procesar (el nombre no sale de newColumnName: medido en Qlik)"""
     return f"SELECT *, {', '.join(f'{fn(q(t))} AS {q(t + chr(95) + suffix)}' for t in c['columnsToProcess'])} FROM {v}"
 
@@ -545,7 +560,7 @@ def _derived(v, c, suffix, fn):
 _AUTO_DATES = ("%Y-%m-%d", "%m/%d/%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S")
 
 
-def _date(ctx, v, k, c):
+def _date(ctx: Ctx, v: str, k: str, c: dict) -> str:
     col = c["columnsToProcess"][0]
     S = f"CAST({q(col)} AS VARCHAR)"
     if k == "TRUNCATE_DATE":  # YearStart/MonthStart/Floor(x)/Floor(x*24)/24... AS [c_truncated]; WEEK y sub-segundos los rechaza el servidor
@@ -603,11 +618,13 @@ def _date(ctx, v, k, c):
 
 
 # ---------- grafo ----------
-def run_graph(ctx, graph, sources, bind):
+def run_graph(ctx: Ctx, graph: dict, sources: list[dict], bind: dict) -> dict:
     """ejecuta un grafo en orden topologico; devuelve {id_target: vista}. bind: {'linkedSource': vista} para subflows"""
     nodes = {n["id"]: n for n in graph["nodes"]}
     src_of = {e["targetHandle"]: e["sourceHandle"] for e in graph["edges"]}
-    produced, targets, pending = {}, {}, list(nodes.values())
+    produced: dict[str, str] = {}
+    targets: dict = {}
+    pending = list(nodes.values())
     while pending:
         progress = False
         for n in list(pending):
@@ -633,7 +650,7 @@ def run_graph(ctx, graph, sources, bind):
     return {k: v[1] for k, v in targets.items()} if bind else targets
 
 
-def _qlik_text_format(ctx, view):
+def _qlik_text_format(ctx: Ctx, view: str) -> str:
     """Formato de las celdas de un CSV como las escribe Qlik (medido en el tenant, ver 9 quater):
     un numero entero no lleva `.0`, y una fecha convertida usa el SET del script (en-US: M/D/YYYY y M/D/YYYY h:mm:ss TT).
     shortcut: solo en-US; otras configuraciones regionales conservan el formato ISO, y los decimales de segundo no se emulan."""
@@ -655,7 +672,7 @@ def _qlik_text_format(ctx, view):
     return ctx.view(f"SELECT * REPLACE ({', '.join(swaps)}) FROM {view}") if swaps else view
 
 
-def _write(ctx, n, view):
+def _write(ctx: Ctx, n: dict, view: str) -> dict:
     cfg = n["component"]["properties"]["configuration"]
     s = cfg["settings"]
     if s["format"] not in ("txt", "qvd", "parquet"):  # el servidor acepta otros valores; el emulador no los escribe
@@ -679,11 +696,13 @@ def _write(ctx, n, view):
         view = _qlik_symbols(ctx, view, [c for c in cols if types.get(c) == "VARCHAR"], cols)
         view = _qlik_text_format(ctx, view)
     ctx.con.execute(f"COPY (SELECT * FROM {view}) TO {lit(dest)} ({opts})")
-    rows = ctx.con.execute(f"SELECT count(*) FROM {view}").fetchone()[0]
+    cuenta = ctx.con.execute(f"SELECT count(*) FROM {view}").fetchone()
+    rows = cuenta[0] if cuenta else 0
     return {"target": n["label"], "dest": dest, "rows": rows, "emulated_qvd": emulated}
 
 
-def run(d, data_dir, out_dir, connections=None, s3=None):
+def run(d: dict, data_dir: str, out_dir: str, connections: dict | None = None,
+        s3: dict | None = None) -> list[dict]:
     ctx = Ctx(data_dir, out_dir, connections, s3)
     ctx.subflows = d.get("subflows", [])
     ctx.locale = d.get("collationLocale") or ""

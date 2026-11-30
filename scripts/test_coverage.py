@@ -7,18 +7,23 @@ Uso:
     python scripts/test_coverage.py            # corre las pruebas con cobertura y actualiza el README
     python scripts/test_coverage.py --readme   # solo reescribe el README desde out/coverage.json
     python scripts/test_coverage.py --check    # falla si el README no coincide con out/coverage.json
+    python scripts/test_coverage.py --check --min 85   # ademas exige un piso de cobertura
 
 El CI corre las pruebas con `--cov` y despues `--check`: si alguien cambia el codigo sin regenerar el
 bloque, el trabajo falla en vez de publicar una cifra falsa.
 """
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from emulator import jsonio  # noqa: E402
+from emulator.console import utf8_stdout  # noqa: E402
+
 REPORT = ROOT / "out" / "coverage.json"
 INI, FIN = "<!-- tests:inicio -->", "<!-- tests:fin -->"
 LOW = 3  # modulos con menos cobertura que se nombran
@@ -36,7 +41,7 @@ def run() -> int:
 def load() -> dict:
     if not REPORT.exists():
         raise SystemExit(f"falta {REPORT.relative_to(ROOT)}: corre `python scripts/test_coverage.py`")
-    return json.loads(REPORT.read_text(encoding="utf-8"))
+    return jsonio.read_object(str(REPORT))
 
 
 def table(data: dict) -> str:
@@ -86,9 +91,20 @@ def published_percent(text: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
+def minimo(argv: list[str]) -> float | None:
+    """Umbral de cobertura de `--min N`: por debajo, el CI falla (no se puede bajar sin querer)."""
+    if "--min" not in argv:
+        return None
+    try:
+        return float(argv[argv.index("--min") + 1])
+    except (IndexError, ValueError) as err:
+        raise SystemExit("--min espera un porcentaje, p. ej. --min 85") from err
+
+
 def main(argv: list[str]) -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+    utf8_stdout()
     check = "--check" in argv
+    piso = minimo(argv)
     if check or "--readme" in argv:
         data = load()
         if check:
@@ -102,6 +118,9 @@ def main(argv: list[str]) -> int:
             if abs(publicado - medido) > TOLERANCE:
                 print(f"README desactualizado: publica {publicado:.1f} % y la suite mide {medido:.1f} % "
                       f"(tolerancia {TOLERANCE}); corre `python scripts/test_coverage.py --readme`")
+                return 1
+            if piso is not None and medido < piso:
+                print(f"cobertura por debajo del minimo: {medido:.1f} % < {piso:.1f} %")
                 return 1
             print(f"README al dia ({publicado:.1f} % publicado, {medido:.1f} % medido)")
             return 0

@@ -12,7 +12,7 @@ import make_examples  # noqa: E402
 
 # exports reales que son borradores a medias (nodos sin conectar / sin configurar)
 DRAFTS = {"DF_03_TRANSACCIONES.dfw", "Repaso Dataflow Demo.dfw", "normalización.dfw"}
-REAL = [f for f in sorted(glob.glob(os.path.join(ROOT, "samples", "*.dfw")))]
+REAL = sorted(glob.glob(os.path.join(ROOT, "samples", "*.dfw")))
 
 
 @pytest.fixture(scope="session", autouse=True)

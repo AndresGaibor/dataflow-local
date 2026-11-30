@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import time
 
+from .bridge import Bridge
+
 TERMINAL = ("SUCCEEDED", "FAILED", "CANCELED", "ABORTED")
 
 
-def start(bridge, app_id: str) -> dict:
+def start(bridge: Bridge, app_id: str) -> dict:
     """Lanza la recarga y devuelve el objeto de recarga del servidor."""
     resp = bridge.post("v1/reloads", {"appId": app_id})
     if not isinstance(resp, dict) or "id" not in resp:
@@ -20,17 +22,18 @@ def start(bridge, app_id: str) -> dict:
     return resp
 
 
-def status(bridge, reload_id: str) -> dict:
+def status(bridge: Bridge, reload_id: str) -> dict:
     resp = bridge.get(f"v1/reloads/{reload_id}")
     if not isinstance(resp, dict) or "status" not in resp:
         raise ValueError(f"respuesta de v1/reloads/{reload_id} sin status")
     return resp
 
 
-def wait(bridge, reload_id: str, timeout: float = 300, interval: float = 2.0) -> dict:
+def wait(bridge: Bridge, reload_id: str, timeout: float = 300, interval: float = 2.0) -> dict:
     """Espera al estado final. Devuelve la ultima respuesta, con `ok` añadido."""
     deadline = time.monotonic() + timeout
-    seen, last = [], None
+    seen: list[str] = []
+    last = None
     while True:
         last = status(bridge, reload_id)
         if not seen or seen[-1] != last["status"]:
@@ -44,7 +47,7 @@ def wait(bridge, reload_id: str, timeout: float = 300, interval: float = 2.0) ->
     return out
 
 
-def run(bridge, app_id: str, wait_for: bool = True, timeout: float = 300, interval: float = 2.0) -> dict:
+def run(bridge: Bridge, app_id: str, wait_for: bool = True, timeout: float = 300, interval: float = 2.0) -> dict:
     """Lanza la recarga y, si se pide, espera al final."""
     started = start(bridge, app_id)
     if not wait_for:
@@ -59,6 +62,7 @@ def summary(res: dict) -> str:
     log = res.get("log") or ""
     if res.get("status") != "SUCCEEDED" and log:
         # el motor repite el error a mitad del log; la linea util es la del mensaje
-        err = [l for l in log.splitlines() if l.strip() and not l.startswith(("ReloadID", "Started", "("))]
+        err = [linea for linea in log.splitlines()
+               if linea.strip() and not linea.startswith(("ReloadID", "Started", "("))]
         line += f"\n  {err[-1][:200] if err else log.splitlines()[-1][:200]}"
     return line

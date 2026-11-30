@@ -54,8 +54,8 @@ def _clean(text: str) -> str:
 def statements(text: str) -> list[str]:
     """Primera palabra (o par `LEFT JOIN`) de cada sentencia."""
     out = []
-    for st in qvs.split_statements(_clean(text)):
-        st = st.strip()
+    for bruto in qvs.split_statements(_clean(text)):
+        st = bruto.strip()
         if not st:
             continue
         m = STATEMENT.match(st)
@@ -87,7 +87,7 @@ def _walk(node, label=None):
         if isinstance(cfg, dict) and isinstance(cfg.get("script"), str) and cfg["script"].strip():
             yield label or "script", cfg["script"]
             return  # ya salio el script: no se baja al component para no repetirlo
-        for value in (node if owner is not None else node).values():
+        for value in node.values():
             if owner is not None and value is comp:
                 continue
             yield from _walk(value, label)
@@ -200,8 +200,8 @@ def report_md(inv: dict) -> str:
         f"- Sin cubrir por el traductor: {len(uncovered)}",
         f"- Cubiertos sin medir en el tenant: {len(unmeasured)}"
         + (f" ({', '.join(sorted(unmeasured))})" if unmeasured else ""),
-        f"- Scripts que traducen sueltos: {inv['translated']} de {inv['scripts']} "
-        "(un nodo de script es un fragmento con RESIDENT del resto del flujo; no mide cobertura)",
+        (f"- Scripts que traducen sueltos: {inv['translated']} de {inv['scripts']} "
+         "(un nodo de script es un fragmento con RESIDENT del resto del flujo; no mide cobertura)"),
         "",
     ]
     if uncovered:

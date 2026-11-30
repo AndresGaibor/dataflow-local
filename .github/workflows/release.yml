@@ -1,0 +1,87 @@
+name: release
+
+# Una etiqueta `v*` publica: comprueba que la etiqueta y la versión del paquete
+# coinciden, construye el wheel, escribe las notas desde CHANGELOG.md y crea el
+# release con los artefactos adjuntos. PyPI solo si el repositorio lo pide
+# (variable PUBLISH_TO_PYPI = true y un entorno `pypi` con trusted publishing).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: release ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Herramientas de empaquetado
+        run: pip install -r requirements-dev.txt
+
+      - name: La etiqueta y la versión del paquete coinciden
+        run: |
+          version=$(python -c "from emulator._version import __version__; print(__version__)")
+          etiqueta="${GITHUB_REF_NAME#v}"
+          echo "etiqueta=$GITHUB_REF_NAME version=$version"
+          if [ "$etiqueta" != "$version" ]; then
+            echo "::error::la etiqueta $GITHUB_REF_NAME no es la versión $version de emulator/_version.py"
+            exit 1
+          fi
+
+      - name: El CHANGELOG tiene notas para esta versión
+        run: python scripts/changelog.py "$GITHUB_REF_NAME" > notas.md && head -5 notas.md
+
+      - name: Construir sdist y wheel
+        run: python -m build
+
+      - name: Metadatos del paquete
+        run: python -m twine check dist/*
+
+      - name: El wheel instalado funciona
+        run: |
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/pip install --disable-pip-version-check dist/*.whl
+          /tmp/smoke/bin/dfemu --version
+          /tmp/smoke/bin/python -c "import emulator, emulator.doctor; print(emulator.__version__)"
+
+      - name: Publicar el release con las notas y los artefactos
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file notas.md \
+            --verify-tag
+
+      - name: Guardar los artefactos para el trabajo de PyPI
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*
+
+  pypi:
+    name: publicar en PyPI
+    needs: release
+    if: vars.PUBLISH_TO_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/dfemu
+    permissions:
+      id-token: write # trusted publishing: no hay token guardado
+    steps:
+      - name: Traer los artefactos ya verificados
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Publicar
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist

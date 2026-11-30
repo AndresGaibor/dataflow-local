@@ -15,7 +15,7 @@ NAMES = {"sin_aristas", "target_sin_fileName", "target_sin_extension", "formato_
 def test_mutations_do_not_touch_base():
     before = copy.deepcopy(BASE)
     calibrate.run_battery(BASE, lambda g: "VALID")
-    assert BASE == before
+    assert before == BASE
 
 
 def test_battery_covers_all_names():
